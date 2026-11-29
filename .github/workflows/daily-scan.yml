@@ -352,6 +352,16 @@ jobs:
         timeout-minutes: 10
         run: python -X utf8 tools/scanner/scan_rs7.py
 
+      - name: RS-7 bear-market leaders (rs7_bear_leaders.json)
+        if: steps.run_pipeline.outputs.non_trading != 'true'
+        # ป้าย "เคยเป็นผู้นำตอนตลาดลง" (/sepa): หุ้นที่ติดแบบ 1/4/7 ระหว่างช่วง A รอบล่าสุด · ช่วงจาก output/rs7.json (step ก่อนหน้า)
+        # ผลรายวันจาก stockdesk_repo/data/history/*/rs7_hits.json + data/backfill/rs7_hits_backfill.json + rs7_hits.json วันนี้
+        # เขียน data/results/output/rs7_bear_leaders.json (atomic) → step Copy JSON พาไป stockdesk · ไม่ดึงข้อมูลภายนอก
+        # ไม่อยู่ใน run_all.py → ไม่เข้า failed_steps · พังแล้ว job ต้องไม่แดง (ไม่มีข้อมูล = ไฟล์ว่าง + warnings, exit 0)
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -X utf8 tools/scanner/build_rs7_bear_leaders.py --stockdesk-dir stockdesk_repo
+
       - name: Martin Luk scan (luk.json)
         if: steps.run_pipeline.outputs.non_trading != 'true'
         # แท็บ Martin Luk (SET): อ่านไฟล์ในเครื่องเท่านั้น — data/history (cache เดิม) + SET_INDEX.csv + rs_ranking.csv
