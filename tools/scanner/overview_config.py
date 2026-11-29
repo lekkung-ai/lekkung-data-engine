@@ -55,6 +55,8 @@ LIGHT = {
 }
 # ผ่านกี่ข้อ → สี (0 = red, 1–2 = yellow, 3 = green)
 LIGHT_COLOR = {0: "red", 1: "yellow", 2: "yellow", 3: "green"}
+# ขนาดพอร์ตตามสี (แหล่งเดียวของทั้งระบบ · หน้า RS Leaders ไม่โชว์) → light.size_pct = {min, max, label}
+SIZE_PCT = {"red": (0, 25), "yellow": (25, 50), "green": (50, 100)}
 
 # ── 4. Volume (มูลค่าซื้อขาย universe ใน SET_INDEX.csv Volume)
 VOLUME = {"avg_n": 50}                # ค่าเฉลี่ย 50 วัน "ก่อนหน้า" (indicators.volume_avg_prior)

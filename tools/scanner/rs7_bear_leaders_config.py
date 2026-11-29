@@ -9,4 +9,6 @@
 
 RULE_VERSION = "v1"
 PHASE = "A"                   # ช่วง A ติดกันช่วงล่าสุดใน series (ตอนนี้อยู่ A = นับถึงวันนี้)
+# ป้าย (badge): ติดแบบ 1/4/7 ≥ min_share ของวันทำการในช่วง → min_days = ceil(trading_days × min_share) อย่างน้อย 1
+MIN_SHARE = 0.5
 PATTERNS = [1, 4, 7]          # 1 Predictive · 4 Sore thumbs · 7 Failure reset — ทุกสถานะ ≥ 1 วันในช่วง

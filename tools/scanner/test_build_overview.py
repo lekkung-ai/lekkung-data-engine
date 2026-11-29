@@ -232,6 +232,14 @@ def test_light_yellow_when_some_checks_pass():
     assert "ยังขาด: ดัชนียังไม่อยู่ช่วง C (A)" in lt["sentence"]
 
 
+def test_light_size_pct_per_color():
+    lt, _ = light_with("Correction", 18.03)
+    assert lt["size_pct"] == {"min": 0, "max": 25, "label": "0–25%"}
+    lt, _ = light_with("Uptrend", 45.0)
+    assert lt["size_pct"] == {"min": 25, "max": 50, "label": "25–50%"}
+    assert C.SIZE_PCT["green"] == (50, 100) and set(C.SIZE_PCT) == set(C.ACTION)
+
+
 def test_light_warns_when_breadth_date_differs():
     set_df = read_set_index(FIX_SET)
     w = []

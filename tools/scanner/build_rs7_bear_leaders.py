@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -64,6 +65,11 @@ def latest_run(series: list[tuple[str, str]], phase: str) -> dict | None:
             "trading_days": len(dates), "starts_at_series_start": j == 0, "dates": dates}
 
 
+def min_days(trading_days: int, share: float = C.MIN_SHARE) -> int:
+    """วันขั้นต่ำของป้าย = ceil(trading_days × share) อย่างน้อย 1"""
+    return max(1, math.ceil(trading_days * share - 1e-9))
+
+
 def collect(days: dict, dates: list[str], fields_hint: list | None) -> list[dict]:
     """แถวต่อหุ้นที่ติดแบบใน C.PATTERNS อย่างน้อย 1 วันใน dates"""
     acc: dict[str, dict] = {}
@@ -94,7 +100,8 @@ def build(rs7_file: Path, set_index_file: Path, stockdesk: Path | None, today_di
            "rule_version": C.RULE_VERSION, "patterns": C.PATTERNS, "window": None,
            "sources": {"backfill": {"exists": False, "from": None, "to": None, "days": 0},
                        "history": {"from": None, "to": None, "days": 0}},
-           "coverage": {"days_with_data": 0, "days_missing": []}, "rows": [], "warnings": warnings}
+           "coverage": {"days_with_data": 0, "days_missing": []},
+           "badge_rule": {"min_share": C.MIN_SHARE, "min_days": None}, "rows": [], "warnings": warnings}
 
     series, as_of = load_series(rs7_file, set_index_file, warnings)
     out["as_of"] = as_of
@@ -130,6 +137,10 @@ def build(rs7_file: Path, set_index_file: Path, stockdesk: Path | None, today_di
     out["coverage"] = {"days_with_data": len(have),
                        "days_missing": [d for d in dates if d not in days and is_trading_day(date.fromisoformat(d))]}
     out["rows"] = collect(days, dates, fields_hint)
+    need = min_days(run["trading_days"])
+    out["badge_rule"]["min_days"] = need
+    for r in out["rows"]:
+        r["badge"] = r["days"] >= need
     return out
 
 
@@ -155,7 +166,8 @@ def main(argv=None) -> int:
     except Exception as e:  # noqa: BLE001 — กันทุกกรณี: ยังเขียนไฟล์ว่าง + warning
         out = {"generated_at": datetime.now(BKK).isoformat(timespec="seconds"), "as_of": None,
                "rule_version": C.RULE_VERSION, "patterns": C.PATTERNS, "window": None, "sources": {},
-               "coverage": {"days_with_data": 0, "days_missing": []}, "rows": [],
+               "coverage": {"days_with_data": 0, "days_missing": []},
+               "badge_rule": {"min_share": C.MIN_SHARE, "min_days": None}, "rows": [],
                "warnings": [f"build_rs7_bear_leaders ล้ม: {type(e).__name__}: {e}"]}
     for w in out["warnings"]:
         print(f"  ⚠️ {w}")

@@ -60,7 +60,7 @@ def test_history_only_and_two_patterns(tmp_path):
     r = {x["t"]: x for x in out["rows"]}
     assert set(r) == {"ICHI", "CRC"}                                  # แบบ 2 ไม่นับ
     assert r["ICHI"] == {"t": "ICHI", "patterns": [1, 7], "first_date": "2026-11-09", "last_date": "2026-11-10",
-                         "days": 2, "last_status": [[1, "BREAKOUT"]]}
+                         "days": 2, "last_status": [[1, "BREAKOUT"]], "badge": False}
     assert [x["t"] for x in out["rows"]] == ["ICHI", "CRC"]           # days มาก→น้อย
     assert out["sources"]["history"] == {"from": "2026-11-09", "to": "2026-11-10", "days": 2}
     assert out["coverage"]["days_with_data"] == 2
@@ -126,6 +126,27 @@ def test_main_without_rs7_or_set_index_still_writes(tmp_path):
                  "--stockdesk-dir", str(tmp_path), "--today-dir", str(tmp_path), "--out", str(dest)])
     d = json.loads(dest.read_text(encoding="utf-8"))
     assert rc == 0 and d["generated_at"] and d["rows"] == [] and d["warnings"]
+
+
+# ───────────────────────────────────────────── ป้าย (badge)
+def test_min_days_rule():
+    assert B.min_days(20) == 10 and B.min_days(1) == 1 and B.min_days(7) == 4 and B.min_days(0) == 1
+
+
+def test_badge_half_of_window(tmp_path):
+    # ช่วง A 7 วัน → ต้องติด ≥ 4 วัน
+    hist = {d: [row("CRC", (4, "WATCH"))] for d in NOV[:4]}
+    hist.update({d: hist.get(d, []) + [row("BJC", (1, "SETUP"))] for d in NOV[4:]})
+    out = env(tmp_path, A_NOW, history=hist)
+    assert out["badge_rule"] == {"min_share": 0.5, "min_days": 4}
+    b = {r["t"]: (r["days"], r["badge"]) for r in out["rows"]}
+    assert b == {"CRC": (4, True), "BJC": (3, False)}              # แถวที่ไม่ได้ป้ายยังอยู่ครบ
+
+
+def test_no_window_no_badge(tmp_path):
+    out = env(tmp_path, [("2026-11-02", "C")], history={"2026-11-02": [row("CRC", (4, "WATCH"))]})
+    assert out["window"] is None and out["badge_rule"]["min_days"] is None
+    assert all(not r.get("badge") for r in out["rows"])
 
 
 if __name__ == "__main__":

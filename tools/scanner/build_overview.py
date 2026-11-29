@@ -282,7 +282,9 @@ def build_light(set_df: pd.DataFrame, as_of: pd.Timestamp, breadth: dict, warnin
                    "pct_above_ma50": ma50, "pct_above_ma200": ma200},
          "hint": C.HINT["ftd_or_breadth"].format(**v)},
     ]
+    lo, hi = C.SIZE_PCT[color]
     return {"color": color, "n_pass": n_pass, "set_chg": _r(set_chg), "checks": checks,
+            "size_pct": {"min": lo, "max": hi, "label": f"{lo}–{hi}%"},
             "sentence": C.SENTENCE[(color, direction)].format(**v), "action": C.ACTION[color],
             "criteria": L}
 
