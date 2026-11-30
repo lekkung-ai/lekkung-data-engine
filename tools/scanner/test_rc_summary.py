@@ -1,0 +1,143 @@
+"""Unit tests สำหรับ rc_summary.py — เกรด / ประโยคสรุป / ตัวอย่างน้อย (pytest หรือ `python test_rc_summary.py`)"""
+import sys
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(_HERE.parents[1]), str(_HERE)]
+import rc_summary as S  # noqa: E402
+
+
+def d(n, avg, win, set_avg=None, excess=None, beat=None, small=False):
+    return {"n": n, "pending": 0, "small_sample": small, "avg": avg, "median": avg, "win_pct": win,
+            "set_avg": set_avg, "excess_avg": excess, "beat_set_pct": beat}
+
+
+def buy(ex=2.0, beat=60.0, c=(117, 62.4, False), a=(13, 15.4, True), b=(32, 34.4, False)):
+    def grp(ph, t):
+        return {"phase": ph, "n_events": t[0], "d20": d(t[0], 1.0, t[1], small=t[2])}
+    return {"all": {"n_events": 209, "d20": d(190, 2.86, 57.9, 0.69, ex, beat)},
+            "by_phase": [grp("A", a), grp("B", b), grp("C", c)]}
+
+
+def watch(pct=30.2, sts=None):
+    sts = sts or [("SETUP", 42.9, False), ("PIVOT_RESET", 23.6, False), ("RUNNING", 11.1, True)]
+    return {"all": {"n_entries": 517, "converted_n": 484, "converted_pct": pct, "small_sample": False},
+            "by_status": [{"status": s, "converted_pct": p, "small_sample": sm} for s, p, sm in sts]}
+
+
+# ───────────────────────────────────────────── RS-7
+def test_rs7_beat_grades():
+    assert S.rs7_card_beat(buy(ex=2.17, beat=61.6))["grade"] == "good"
+    assert S.rs7_card_beat(buy(ex=1.0, beat=55.0))["grade"] == "good"          # ขอบ = good
+    assert S.rs7_card_beat(buy(ex=0.9, beat=70.0))["grade"] == "ok"
+    assert S.rs7_card_beat(buy(ex=-0.5, beat=45.0))["grade"] == "bad"
+    assert S.rs7_card_beat(buy(ex=-0.5, beat=55.0))["grade"] == "ok"
+    assert S.rs7_card_beat({"all": {"d20": d(10, 1, 50, 0, 1, 50, small=True)}})["grade"] == "na"
+
+
+def test_rs7_phase_small_sample_never_decides():
+    c = S.rs7_card_phase(buy())                                                  # C 62 · A 15 (ตัวอย่างน้อย)
+    assert c["grade"] == "mixed" and "ตัวอย่างน้อย" in c["note"] and c["value"] == "C 62% · A 15%"
+    assert S.rs7_card_phase(buy(a=(13, 60.0, True)))["grade"] == "ok"            # A ดีแต่ตัวอย่างน้อย → ไม่ทำให้เป็น good
+    assert S.rs7_card_phase(buy(c=(117, 30.0, False), a=(13, 5.0, True)))["grade"] == "bad"
+    assert S.rs7_card_phase(buy(c=(10, 80.0, True)))["grade"] == "na"            # C ตัวอย่างน้อย = ชี้ขาดไม่ได้
+
+
+def test_rs7_phase_both_big():
+    assert S.rs7_card_phase(buy(a=(60, 15.0, False)))["grade"] == "mixed"
+    assert S.rs7_card_phase(buy(a=(60, 58.0, False), c=(60, 62.0, False)))["grade"] == "good"
+    assert S.rs7_card_phase(buy(a=(60, 30.0, False), c=(60, 40.0, False)))["grade"] == "bad"
+    assert S.rs7_card_phase(buy(a=(60, 48.0, False), c=(60, 56.0, False)))["grade"] == "ok"
+
+
+def test_rs7_watch():
+    c = S.rs7_card_watch(watch())
+    assert c["grade"] == "ok" and "SETUP 43%" in c["note"] and "PIVOT_RESET 24%" in c["note"]
+    assert "RUNNING 11% (ตัวอย่างน้อย" in c["note"]
+    assert S.rs7_card_watch(watch(pct=40.0))["grade"] == "good"
+    assert S.rs7_card_watch(watch(pct=24.9))["grade"] == "bad"
+
+
+def test_rs7_summary_real_shape():
+    rs7 = {"buy": buy(ex=2.17, beat=61.6), "watch": watch()}
+    s = S.build_rs7_summary(rs7, "A")
+    assert s["verdict"] == "ชนะ SET แต่ได้ผลเฉพาะตอนตลาดดี"
+    assert "ช่วง C ชนะ 62%" in s["detail"] and "ช่วง A เพียง 15%" in s["detail"] and "ตัวอย่างน้อย" in s["detail"]
+    assert s["now"].startswith("วันนี้ดัชนีอยู่ช่วง A") and "ตัวอย่างน้อย" in s["now"]
+    assert [c["key"] for c in s["cards"]] == ["beat_set", "market_phase", "watch_convert"]
+    assert all(set(c) == {"key", "question", "value", "value_label", "note", "grade", "grade_label"} for c in s["cards"])
+    assert S.build_rs7_summary(rs7, None)["now"] is None
+    assert S.build_rs7_summary({"buy": {}, "watch": {}}, "A") is None
+
+
+def test_rs7_verdicts():
+    assert S.build_rs7_summary({"buy": buy(ex=-1, beat=40), "watch": watch()}, None)["verdict"] == "ยังไม่ชนะ SET"
+    v = S.build_rs7_summary({"buy": buy(a=(60, 58.0, False), c=(60, 62.0, False)), "watch": watch()}, "C")["verdict"]
+    assert v == "ชนะ SET และใช้ได้ทุกช่วงตลาด"
+
+
+# ───────────────────────────────────────────── Luk
+def reg(name, n, avg, win, small=False):
+    return {"regime": name, "n_events": n, "triggered": n, "small_sample": small, "r10": d(n, avg, win, small=small),
+            "stopped_entry_day_pct": 60}
+
+
+def luk(trig=31.7, avg=1.09, win=50.0, sed=64.9, stop_avg=-0.78, regs=None):
+    regs = regs or [reg("LONG", 502, 2.04, 55.2), reg("MIXED", 272, 0.48, 47.4), reg("DEFENSIVE", 70, -3.27, 25.7),
+                    reg("SHORT", 20, 0.98, 44.1, small=True)]
+    return {"all": {"n_events": 2780, "pending": 0, "triggered": 880, "trigger_pct": trig, "stopped_entry_day_pct": sed,
+                    "r10": d(878, avg, win), "r_stop": d(880, stop_avg, 11.7)},
+            "by_regime": regs}
+
+
+def test_luk_trigger_grades():
+    assert S.luk_card_trigger(luk(trig=31.7))["grade"] == "ok"
+    assert S.luk_card_trigger(luk(trig=40.0))["grade"] == "good"
+    assert S.luk_card_trigger(luk(trig=24.0))["grade"] == "bad"
+
+
+def test_luk_result_stop_downgrade():
+    assert S.luk_card_result(luk(avg=2.5, win=60, sed=40))["grade"] == "good"
+    assert S.luk_card_result(luk(avg=2.5, win=60, sed=65))["grade"] == "ok"          # good → ok เพราะโดน stop วันเข้า ≥ 60%
+    c = S.luk_card_result(luk())                                                     # ok → mixed
+    assert c["grade"] == "mixed" and "stop" in c["note"]
+    assert S.luk_card_result(luk(avg=-0.2, sed=20))["grade"] == "bad"
+    assert S.luk_card_result(luk(avg=1.0, win=50, sed=59.9))["grade"] == "ok"
+
+
+def test_luk_regime():
+    c = S.luk_card_regime(luk())
+    assert c["grade"] == "mixed" and c["value"] == "LONG +2.0% · DEFENSIVE −3.3%"
+    assert "SHORT +1.0% (ตัวอย่างน้อย ไม่ใช้ชี้ขาด)" in c["note"]
+    allpos = [reg("LONG", 100, 2.0, 55), reg("MIXED", 100, 0.5, 50)]
+    assert S.luk_card_regime(luk(regs=allpos))["grade"] == "good"
+    assert S.luk_card_regime(luk(regs=[reg("LONG", 100, 0.5, 50), reg("MIXED", 100, -0.5, 40)]))["grade"] == "bad"
+    # regime ที่ตัวอย่างน้อยดีสุด/แย่สุด = ไม่ใช้ชี้ขาด
+    sm = [reg("LONG", 100, 2.0, 55), reg("MIXED", 100, 1.5, 50), reg("SHORT", 5, -9.0, 10, small=True)]
+    assert S.luk_card_regime(luk(regs=sm))["grade"] == "good"                        # SHORT −9% ตัวอย่างน้อย ไม่ลดเกรด
+    assert S.luk_card_regime(luk(regs=[reg("LONG", 100, 2.0, 55), reg("MIXED", 100, -0.5, 45)]))["grade"] == "ok"   # ห่าง 2.5 < 3
+    assert S.luk_card_regime(luk(regs=[reg("LONG", 5, 2.0, 55, small=True)]))["grade"] == "na"
+
+
+def test_luk_summary_and_now():
+    s = S.build_luk_summary({"long": luk()}, "SHORT")
+    assert "ส่วนใหญ่โดน stop" in s["verdict"] and "regime LONG" in s["verdict"] and "DEFENSIVE" in s["verdict"]
+    assert "เข้าได้จริง 32%" in s["detail"] and "โดน stop วันเข้า 65%" in s["detail"]
+    assert s["now"].startswith("วันนี้ regime = SHORT") and "ตัวอย่างน้อย" in s["now"]
+    d_ = S.build_luk_summary({"long": luk()}, "DEFENSIVE")
+    assert "ระวัง" in d_["now"]
+    assert S.build_luk_summary({"long": luk()}, None)["now"] is None
+    assert S.build_luk_summary({"long": {}}, "LONG") is None
+
+
+if __name__ == "__main__":
+    fails = 0
+    for k, v in list(globals().items()):
+        if k.startswith("test_"):
+            try:
+                v()
+                print("PASS", k)
+            except AssertionError as e:
+                fails += 1
+                print("FAIL", k, e)
+    sys.exit(1 if fails else 0)

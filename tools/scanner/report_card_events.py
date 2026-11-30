@@ -41,6 +41,7 @@ _ROOT = _HERE.parents[1]
 sys.path[:0] = [str(_ROOT), str(_HERE)]
 from config import HISTORY_DIR, RESULTS_DIR  # noqa: E402
 from scan_rs7 import BKK, read_set_index, read_stock, write_json  # noqa: E402
+import rc_summary  # noqa: E402
 
 OUT_FILE = RESULTS_DIR / "output" / "report_card_events.json"
 STOCKDESK_CANDIDATES = [_ROOT / "stockdesk_repo", _ROOT.parent.parent / "Claude" / "dashboard" / "stockdesk"]
@@ -56,6 +57,10 @@ LUK_STOP_DAYS = 10
 WEAK_HORIZONS = (1, 5, 10)
 SMALL_SAMPLE = 30
 RECENT_N = 30
+RS7_EVENT_FIELDS = ["date", "ticker", "pattern", "status", "phase", "entry", "r5", "r10", "r20", "set5", "set10", "set20",
+                    "mfe", "mae", "source"]
+LUK_EVENT_FIELDS = ["date", "symbol", "setup", "regime", "entry", "stop", "stopped_entry_day", "r_close", "r5", "r10",
+                    "r_stop", "source"]
 PATTERN_NAMES = {1: "Predictive", 2: "Coincident", 3: "Confirming", 4: "Sore thumbs", 5: "Fast rebound",
                  6: "Lead and rest", 7: "Failure reset"}
 
@@ -335,6 +340,7 @@ def luk_measure_long(ev: dict, P: Prices) -> dict:
         return out
     entry = max(o[e_i], trig)
     out["entry"] = _r(entry, 3)
+    out["stop"] = _r(stop, 3)
     out["gap_above_trigger"] = bool(o[e_i] > trig)
     out["stopped_entry_day"] = bool(l[e_i] <= stop)
     out["r_close"] = _r((c[e_i] / entry - 1) * 100)
@@ -405,6 +411,21 @@ def luk_weak_group(evs: list[dict]) -> dict:
     return out
 
 
+def compact_events(evs: list[dict], fields: list) -> dict:
+    """รายการครบแบบกะทัดรัด {fields, rows} · เรียงวันเก่า→ใหม่ (วันเดียวกันเรียงตามชื่อหุ้น)"""
+    sym = "ticker" if "ticker" in fields else "symbol"
+    return {"fields": fields, "rows": [[e.get(f) for f in fields] for e in sorted(evs, key=lambda e: (e["date"], e[sym]))]}
+
+
+def safe_summary(fn, scan: dict, today, warnings: list, name: str):
+    """summary พัง = null + warning (ไม่ทำให้ส่วนอื่นของ scan หาย)"""
+    try:
+        return fn(scan, today)
+    except Exception as e:  # noqa: BLE001
+        warnings.append(f"{name} summary: ({type(e).__name__}: {e})")
+        return None
+
+
 def _groups(evs: list[dict], key, fn, order=None) -> list[dict]:
     keys = order if order is not None else sorted({e[key] for e in evs if e.get(key) is not None}, key=str)
     return [{key: k, **fn([e for e in evs if e.get(key) == k])} for k in keys if any(e.get(key) == k for e in evs)]
@@ -467,6 +488,9 @@ def build(history_dir: Path, set_index_file: Path, stockdesk: Path | None, today
                 "recent": [{k: e.get(k) for k in ("date", "ticker", "pattern", "status", "phase", "entry", "r5", "r10", "r20", "source")}
                            for e in sorted(buys, key=lambda e: (e["date"], e["ticker"]), reverse=True)[:RECENT_N]],
             }
+            out["rs7"]["buy"]["events"] = compact_events(buys, RS7_EVENT_FIELDS)
+            today = _load(today_dir / "rs7.json") if today_dir is not None else None
+            out["rs7"]["summary"] = safe_summary(rc_summary.build_rs7_summary, out["rs7"], ((today or {}).get("phase") or {}).get("today"), warnings, "rs7")
     except Exception as e:  # noqa: BLE001
         warnings.append(f"rs7: ({type(e).__name__}: {e})")
         out["rs7"] = {}
@@ -497,6 +521,9 @@ def build(history_dir: Path, set_index_file: Path, stockdesk: Path | None, today
                                                   "r_close", "r5", "r10", "r_stop", "source")}
                            for e in sorted(longs, key=lambda e: (e["date"], e["symbol"]), reverse=True)[:RECENT_N]],
             }
+            out["luk"]["long"]["events"] = compact_events([e for e in longs if e.get("triggered")], LUK_EVENT_FIELDS)
+            today = _load(today_dir / "luk.json") if today_dir is not None else None
+            out["luk"]["summary"] = safe_summary(rc_summary.build_luk_summary, out["luk"], ((today or {}).get("regime") or {}).get("mode"), warnings, "luk")
     except Exception as e:  # noqa: BLE001
         warnings.append(f"luk: ({type(e).__name__}: {e})")
         out["luk"] = {}

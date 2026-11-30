@@ -144,6 +144,16 @@ def test_luk_pending_next_day_and_dividend_scaling():
 
 
 # ───────────────────────────────────────────── Luk weak
+def test_luk_event_has_adjusted_stop_and_compact_rows():
+    P = prices({"AAA": frame(np.full(N, 10.0), h=np.full(N, 10.5), l=np.full(N, 9.9))})
+    e = RC.luk_measure_long({"date": DATES[5], "symbol": "AAA", "setup": "LONG_PULLBACK", "regime": "LONG", "close_hits": 10.0,
+                            "entry_trigger": 10.2, "stop_price": 9.8, "source": "live"}, P)
+    assert e["triggered"] and e["stop"] == 9.8 and e["stopped_entry_day"] is False
+    c = RC.compact_events([e, {**e, "date": DATES[2]}], RC.LUK_EVENT_FIELDS)
+    assert c["fields"] == RC.LUK_EVENT_FIELDS and [r[0] for r in c["rows"]] == [DATES[2], DATES[5]]
+    assert c["rows"][1][RC.LUK_EVENT_FIELDS.index("stop")] == 9.8
+
+
 def test_luk_weak_vs_set():
     c = np.linspace(10, 9, N); s = np.linspace(1000, 1100, N)
     P = prices({"AAA": frame(c)}, s)
@@ -172,6 +182,8 @@ def test_build_end_to_end_live_today_and_backfill():
         luk_today = {"generated_at": "x", "as_of": DATES[45], "regime": {"mode": "LONG"}, "fields": LUK_FIELDS,
                      "rows": [["AAA", "LONG_PULLBACK", "long", 13.0, 99, 13.2, 12.9, 12.8]]}
         json.dump(luk_today, open(today / "luk_hits.json", "w"))
+        json.dump({"phase": {"today": "A"}}, open(today / "rs7.json", "w"))
+        json.dump({"regime": {"mode": "MIXED"}}, open(today / "luk.json", "w"))
         out = RC.build(hist, hist / "SET_INDEX.csv", sd, today, log=lambda *_: None)
         assert out["generated_at"] and out["as_of"] == DATES[-1]
         assert out["sources"]["rs7"] == {"backfill": {"from": DATES[5], "to": DATES[5], "days": 1},
@@ -179,6 +191,14 @@ def test_build_end_to_end_live_today_and_backfill():
         assert [(r["date"], r["source"]) for r in out["rs7"]["recent"]] == [(DATES[40], "live"), (DATES[5], "backfill")]
         assert out["luk"]["long"]["all"]["n_events"] == 1 and out["sources"]["luk"]["live"]["from"] == DATES[45]
         assert any("luk" in w for w in out["warnings"])                 # ไม่มี backfill ของ luk → เตือน
+        # รายการครบ + summary (เพิ่มใหม่ · ไม่กระทบฟิลด์เดิม)
+        ev = out["rs7"]["buy"]["events"]
+        assert ev["fields"] == RC.RS7_EVENT_FIELDS and len(ev["rows"]) == out["rs7"]["buy"]["all"]["n_events"] == 2
+        assert [r[0] for r in ev["rows"]] == sorted(r[0] for r in ev["rows"]) and all(len(r) == len(ev["fields"]) for r in ev["rows"])
+        lv = out["luk"]["long"]["events"]
+        assert lv["fields"] == RC.LUK_EVENT_FIELDS and len(lv["rows"]) == out["luk"]["long"]["all"]["triggered"]
+        assert out["rs7"]["summary"]["now"].startswith("วันนี้ดัชนีอยู่ช่วง A") and len(out["rs7"]["summary"]["cards"]) == 3
+        assert out["luk"]["summary"]["now"].startswith("วันนี้ regime = MIXED") and len(out["luk"]["summary"]["cards"]) == 3
         RC.write_json(out, d / "rc.json")
         assert json.load(open(d / "rc.json", encoding="utf-8"))["small_sample_n"] == RC.SMALL_SAMPLE
 
