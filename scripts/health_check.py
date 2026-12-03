@@ -49,6 +49,10 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
       (ตัวที่ถูกตัดประจำไม่นับ) · ไม่มีไฟล์ = WARN (รอบแรกหลัง deploy) · วันตลาดไม่เปิด FAIL ลดเป็น WARN (ไม่มีอะไรถูก push)
       · วัน NON_TRADING_DAY ตรงวันจันทร์–ศุกร์ที่ไม่อยู่ในรายการวันหยุด SET (tools/core/set_holidays.py) → WARN เพิ่ม 1 แถว
       "อาจเป็นแหล่งข้อมูลล่ม ไม่ใช่วันหยุด" (run_all.py แยกไม่ออกเมื่อ Yahoo + TradingView ล่มพร้อมกัน)
+  H15 (WARN) รายงาน ก.ล.ต. 59-2 / 246-2 (stockdesk data/history/<วัน>/r59.json, r246.json จาก save_sec_reports.py):
+      วันล่าสุดที่มีรายการจริงเก่ากว่าวันอ้างอิงเกิน SEC_MAX_TRADING_DAYS วันทำการ (นับด้วย tools/core/set_holidays.py)
+      → WARN พร้อมวันล่าสุดที่ดึงสำเร็จ (ไม่มีไฟล์ = ดึงไม่สำเร็จ · rows: [] + fetched_ok = ดึงได้แต่ไม่มีรายการ)
+      (2026-11-11..12-03 ก.ล.ต. ตอบ 403 ทุกรอบ แต่ job เขียว 17 วันทำการ — tools/core/sec_freshness.py)
 
 วันที่ตลาดไม่เปิด (--non-trading-day = run_all.py ข้ามทั้งรอบ "NON_TRADING_DAY"): ไม่มีอะไรถูก
 copy / push ในรอบนั้น → ข้อที่เทียบกับ "run นี้" (H3 generated_at ของ run นี้, H4 combined.json เทียบ
@@ -85,6 +89,7 @@ sys.path.append(str(ROOT))
 from config import HISTORY_DIR, PRICE_FRESHNESS_FILE, RESULTS_DIR  # noqa: E402
 from tools.core import price_freshness  # noqa: E402
 from tools.core.set_holidays import non_trading_warning  # noqa: E402
+from tools.core.sec_freshness import SEC_MAX_TRADING_DAYS, has_real_rows, sec_status  # noqa: E402
 from tools.core.growth_period import (annual_is_fresh, fy_end_month, quarter_is_fresh, short_fy,  # noqa: E402
                                       short_quarter)
 from tools.core.trading_calendar import index_dates, last_csv_date, reference_date  # noqa: E402
@@ -128,6 +133,8 @@ MISSING_DATA_RECENT_BUSINESS_DAYS = 20
 HISTORY_INDEX = "public/data/history/index.json"
 BIGLOT_FILE_RE = re.compile(r"^public/data/history/(\d{4}-\d{2}-\d{2})/biglot\.json$")
 BIGLOT_MAX_BUSINESS_DAYS = 2
+# H15 — รายงาน ก.ล.ต. ที่ save_sec_reports.py เก็บรายวันใน stockdesk data/history/<วัน>/
+SEC_FILE_RE = re.compile(r"^data/history/(\d{4}-\d{2}-\d{2})/(r59|r246)\.json$")
 # H8 — JSON ของ scanner หุ้น (เลือกหุ้นเข้าซื้อ) ที่ต้องไม่มีกองทุน/REIT · scanner ด้าน stage
 # (market_stage / stage_all / weinstein) ยังมีกองทุนตามปกติ จึงไม่อยู่ในนี้
 # H13 — scan ที่คัดหุ้นด้วยค่า growth · (คอลัมน์ค่า, คอลัมน์งวด, งบปี?)
@@ -508,6 +515,34 @@ def check_h12(git: Git, history_dir: Path, ref: date) -> List[Result]:
     return out
 
 
+def check_h15(git: Git, ref: date) -> List[Result]:
+    """อ่านจากวันใหม่สุดย้อนลงไปจนเจอวันที่มีรายการจริง (ปกติอ่านแค่ 1–2 ไฟล์ต่อรายงาน)"""
+    files = git.list_files("data/history/") or []
+    by_name: Dict[str, List[str]] = {"r59": [], "r246": []}
+    for f in files:
+        if m := SEC_FILE_RE.match(f):
+            by_name[m.group(2)].append(m.group(1))
+    out: List[Result] = []
+    for name, days in by_name.items():
+        snaps: Dict[str, Any] = {}
+        for d in sorted(days, reverse=True):
+            if d > ref.isoformat():
+                continue
+            raw = git.read(f"data/history/{d}/{name}.json")
+            try:
+                snaps[d] = load_json(raw)[0] if raw is not None else None
+            except (ValueError, UnicodeDecodeError):
+                snaps[d] = None
+            if has_real_rows(snaps[d]):
+                break
+        st = sec_status(snaps, ref)
+        out.append(("H15", f"SEC {name} has new filings within {SEC_MAX_TRADING_DAYS} trading days",
+                    WARN if st["stale"] else True,
+                    f"latest with rows={st['latest_rows'] or 'none'} ({st['age'] if st['age'] is not None else '-'} trading days before ref {ref}) "
+                    f"· latest fetched ok={st['latest_fetch'] or 'none'} · no file for a day = fetch failed (save_sec_reports.py)"))
+    return out
+
+
 def check_h14(path: Path, non_trading_day: bool = False) -> List[Result]:
     title = (f"price fallback (stale file reused) <= {price_freshness.FALLBACK_WARN_SHARE:.0%} of universe, "
              "no Yahoo outage")
@@ -596,6 +631,7 @@ def main() -> int:
         results += check_h11(args.missing_data_file, ref)
         results += check_h12(git, args.history_dir, ref)
         results += check_h13(git, ref)
+        results += check_h15(git, ref)
     results += check_h14(args.price_freshness_file, args.non_trading_day)
     if args.non_trading_day:
         results += check_h14_weekday_skip(args.today or datetime.now(BANGKOK_TZ).date())
