@@ -416,29 +416,35 @@ jobs:
           DATESTAMP=$(TZ='Asia/Bangkok' date +%Y-%m-%d)
           echo "Processing for date: $DATESTAMP"
           
-          # 1. Save historical snapshot
+          # 1. Save historical snapshot — allowlist (ไม่ใช่ทุกไฟล์ใน output/)
+          # เก็บเฉพาะไฟล์ที่มีผู้อ่านฉบับย้อนหลังจริง (ไล่ครบ 2 repo 2026-12-03):
+          #   sepa oliver_kell breakout oneil lekkung lekkung_daytrade ppbp market_stage weinstein
+          #     → stockdesk compute_scan_days / compute_scan_diff / compute_scan_history /
+          #       calculate_report_card / write_pipeline_status / build_daily_report /
+          #       build-history-summary (sepa) · data_engine build_overview (วันก่อนหน้า)
+          #   rs_ranking → backfill_sector_rs_history · topmover_ranking → compute_topmover_history
+          #   breadth → build_daily_report · universe_changes → build-history-summary (listing)
+          #   rs7_hits luk_hits → report_card_events / build_rs7_bear_leaders
+          #   combined → build_overview (scanner Δ dual, วันก่อนหน้า) — เก็บ 10 วันทำการ (retention ด้านล่าง)
+          #   nvdr → download_nvdr.py (5-day, อ่าน 10 วัน) — เก็บ 20 วันทำการ
+          # (r59/r246 เขียนลงโฟลเดอร์วันเองโดย save_sec_reports.py) · ไฟล์ใหม่ใน output/ ไม่ถูกเก็บจนกว่าจะเพิ่มชื่อที่นี่
+          HISTORY_ALLOWLIST="sepa oliver_kell breakout oneil lekkung lekkung_daytrade ppbp market_stage weinstein rs_ranking topmover_ranking breadth universe_changes rs7_hits luk_hits combined nvdr"
           mkdir -p stockdesk_repo/data/history/$DATESTAMP
-          cp -r data/results/output/*.json stockdesk_repo/data/history/$DATESTAMP/
-          # topmover_charts.json is a ~2.2MB current-snapshot file (candlestick
-          # OHLC for the whole ticker universe, overwritten fresh every run) -
-          # nothing reads an *archived* copy of it (the /top-movers ย้อนหลัง
-          # view intentionally uses a sparkline for historical rows instead of
-          # a per-day candlestick, see compute_topmover_history.py), so
-          # archiving it daily would only add ~2.2MB/trading day forever for
-          # zero benefit. Drop it from the archive; data/scans/ still gets the
-          # live copy from the step above.
-          rm -f stockdesk_repo/data/history/$DATESTAMP/topmover_charts.json
-          # sepa_checklist.json (SEPA 8 ข้อของทุกหุ้น ~870 แถว) = ไฟล์ปัจจุบันของหน้า /stock/[ticker]
-          # อย่างเดียว ไม่มีใครอ่านฉบับย้อนหลัง → ไม่เก็บลง archive (เหตุผลเดียวกับ topmover_charts)
-          rm -f stockdesk_repo/data/history/$DATESTAMP/sepa_checklist.json
-          rm -f stockdesk_repo/data/history/$DATESTAMP/kell_checklist.json  # Kell 7 ข้อของทุกหุ้น — เหตุผลเดียวกับ sepa_checklist
-          # rs7.json มีซีรีส์ย้อนหลัง 252 วันในไฟล์อยู่แล้ว (คิดใหม่ทั้งชุดทุกวันจาก history) → ไม่ต้องเก็บรายวัน
-          rm -f stockdesk_repo/data/history/$DATESTAMP/rs7.json
-          # luk.json = ไฟล์ปัจจุบันของหน้า /luk เท่านั้น → ไม่เก็บรายวัน
-          # (rs7_hits.json / luk_hits.json ~1 KB เก็บรายวันตาม cp ด้านบน สำหรับ Report Card)
-          rm -f stockdesk_repo/data/history/$DATESTAMP/luk.json
-          # report_card_events.json คิดใหม่ทั้งชุดทุกวันจาก hits → ไม่เก็บรายวัน
-          rm -f stockdesk_repo/data/history/$DATESTAMP/report_card_events.json
+          for f in $HISTORY_ALLOWLIST; do
+            if [ -f "data/results/output/$f.json" ]; then
+              cp "data/results/output/$f.json" "stockdesk_repo/data/history/$DATESTAMP/"
+            fi
+          done
+          echo "History snapshot $DATESTAMP: $(ls stockdesk_repo/data/history/$DATESTAMP | wc -l) files"
+
+          # 1b. Retention: ไฟล์ที่ผู้อ่านใช้แค่ช่วงสั้น → เก็บ N โฟลเดอร์ล่าสุดที่มีไฟล์นั้น (โฟลเดอร์ = วันทำการ)
+          # ลบด้วย rm (safe_push --add-all stage การลบให้เอง) · พังแล้วไม่ทำให้ job แดง
+          for spec in combined:10 nvdr:20; do
+            f=${spec%%:*}; keep=${spec##*:}
+            find stockdesk_repo/data/history -mindepth 2 -maxdepth 2 -name "$f.json" | sort | head -n -"$keep" | xargs -r rm -f \
+              || echo "::warning::history retention $f failed"
+            echo "Retention $f.json: $(find stockdesk_repo/data/history -mindepth 2 -maxdepth 2 -name "$f.json" | wc -l) kept (max $keep)"
+          done
 
           cd stockdesk_repo
           # Update index.json
@@ -491,15 +497,8 @@ jobs:
         continue-on-error: true
         working-directory: stockdesk_repo
         run: |
-          if python -X utf8 scripts/build_daily_report.py; then
-            # archive ลง data/history/<วันของรายงาน>/ เฉพาะเมื่อโฟลเดอร์ของวันนั้นมีอยู่แล้ว (สร้างโดย step Post-process)
-            REPORT_DATE=$(python -c "import json; print(json.load(open('data/scans/daily_report.json', encoding='utf-8'))['date'])")
-            if [ -d "data/history/$REPORT_DATE" ]; then
-              cp data/scans/daily_report.json "data/history/$REPORT_DATE/daily_report.json"
-            else
-              echo "::warning::daily_report: data/history/$REPORT_DATE not found - not archived"
-            fi
-          else
+          # ไม่ archive daily_report.json ลง data/history อีกแล้ว (ไม่มีผู้อ่านฉบับย้อนหลัง · 2026-12-03)
+          if ! python -X utf8 scripts/build_daily_report.py; then
             echo "::warning::build_daily_report.py failed - daily_report.json not updated"
           fi
 

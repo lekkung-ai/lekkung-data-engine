@@ -160,15 +160,15 @@ def main():
         TOOLS_DIR / "market" / "download_nvdr.py",
     ]
 
+    # เลิกรัน (2026-12-03, ย้ายไป archive/tools/scanner/): scan_wyckoff_4stages.py → wyckoff_stages.csv,
+    # sepa_stage2_combo.py → sepa_stage2_combo.csv, scan_weinstein_breakout.py → weinstein_breakouts.csv
+    # ไม่มีผู้อ่านผล (convert_to_json / health_check / stockdesk / lekkung-mcp / tradingview-mcp)
     scan_scripts = [
         SCANNER_DIR / "scan_sepa.py",
-        SCANNER_DIR / "scan_wyckoff_4stages.py",
         SCANNER_DIR / "scan_pine_stages.py",
         SCANNER_DIR / "scan_accumulation_breakout.py",
-        SCANNER_DIR / "sepa_stage2_combo.py",
         SCANNER_DIR / "weinstein_stage_analysis.py",
         SCANNER_DIR / "scan_oliver_kell.py",
-        SCANNER_DIR / "scan_weinstein_breakout.py",
         SCANNER_DIR / "scan_lekkung_growth.py",  # 👈 เพิ่ม Lekkung Scan
         SCANNER_DIR / "scan_canslim.py",         # 👈 เพิ่ม CANSLIM Scan
         SCANNER_DIR / "scan_stage_all.py",       # 👈 กู้คืนให้ Vercel
