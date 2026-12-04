@@ -198,7 +198,7 @@ def test_build_end_to_end_live_today_and_backfill():
         lv = out["luk"]["long"]["events"]
         assert lv["fields"] == RC.LUK_EVENT_FIELDS and len(lv["rows"]) == out["luk"]["long"]["all"]["triggered"]
         assert out["rs7"]["summary"]["now"].startswith("วันนี้ดัชนีอยู่ช่วง A") and len(out["rs7"]["summary"]["cards"]) == 3
-        assert out["luk"]["summary"]["now"].startswith("วันนี้ regime = MIXED") and len(out["luk"]["summary"]["cards"]) == 3
+        assert out["luk"]["summary"]["now"].startswith("วันนี้ตลาด 'ก้ำกึ่ง' (MIXED)") and len(out["luk"]["summary"]["cards"]) == 3
         RC.write_json(out, d / "rc.json")
         assert json.load(open(d / "rc.json", encoding="utf-8"))["small_sample_n"] == RC.SMALL_SAMPLE
 

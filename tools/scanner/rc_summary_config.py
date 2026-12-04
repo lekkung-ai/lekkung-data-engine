@@ -43,6 +43,17 @@ GRADE_LABEL = {"good": "ดี", "ok": "พอใช้", "bad": "ยังไ�
 PHASE_LABEL = {"A": "A ก่อนจุดต่ำ", "B": "B หลัง low ถึง FTD", "C": "C ขาขึ้นยืนยัน", "neutral": "ไม่อยู่ช่วงไหน"}
 PHASE_READ = {"A": "ซื้อตอนตลาดยังลง ไม้เล็กเท่านั้น", "B": "ช่วง FTD มีทั้งรอบจริงและรอบหลอก",
               "C": "ช่วงที่ควรได้เปรียบที่สุด", "neutral": "นอกรอบปรับฐาน"}
+# ป้าย regime ภาษาไทย (ค่าใน JSON ไม่เปลี่ยน) — ที่เดียวในฝั่ง data_engine · ชุดเดียวกับ stockdesk lib/rcNames.ts REGIME_TH
+# regime = สภาพตลาดที่คิดจากหุ้นผู้นำ Top 30 (luk.json regime.rule) ไม่ใช่สัญญาณชอร์ต
+REGIME_TH = {"LONG": "ขาขึ้น", "MIXED": "ก้ำกึ่ง", "DEFENSIVE": "ตั้งรับ", "SHORT": "ขาลงชัด"}
+
+
+def regime_name(code):
+    """'ขาลงชัด' (SHORT) · ค่าที่ไม่รู้จัก → ค่าเดิมตามที่มา"""
+    th = REGIME_TH.get(code)
+    return f"'{th}' ({code})" if th else str(code)
+
+
 REGIME_READ = {"LONG": "ตลาดเอื้อฝั่งซื้อ", "MIXED": "ตลาดคละ", "DEFENSIVE": "ตลาดเริ่มอ่อน ควรระวัง", "SHORT": "ตลาดอ่อน ฝั่งซื้อเสี่ยง"}
 
 GRADE_RULES_TEXT = {

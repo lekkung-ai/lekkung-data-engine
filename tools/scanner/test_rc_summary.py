@@ -5,6 +5,7 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE.parents[1]), str(_HERE)]
 import rc_summary as S  # noqa: E402
+import rc_summary_config as C_  # noqa: E402
 
 
 def d(n, avg, win, set_avg=None, excess=None, beat=None, small=False):
@@ -107,8 +108,8 @@ def test_luk_result_stop_downgrade():
 
 def test_luk_regime():
     c = S.luk_card_regime(luk())
-    assert c["grade"] == "mixed" and c["value"] == "LONG +2.0% · DEFENSIVE −3.3%"
-    assert "SHORT +1.0% (ตัวอย่างน้อย ไม่ใช้ชี้ขาด)" in c["note"]
+    assert c["grade"] == "mixed" and c["value"] == "'ขาขึ้น' (LONG) +2.0% · 'ตั้งรับ' (DEFENSIVE) −3.3%"
+    assert "'ขาลงชัด' (SHORT) +1.0% (ตัวอย่างน้อย ไม่ใช้ชี้ขาด)" in c["note"]
     allpos = [reg("LONG", 100, 2.0, 55), reg("MIXED", 100, 0.5, 50)]
     assert S.luk_card_regime(luk(regs=allpos))["grade"] == "good"
     assert S.luk_card_regime(luk(regs=[reg("LONG", 100, 0.5, 50), reg("MIXED", 100, -0.5, 40)]))["grade"] == "bad"
@@ -121,13 +122,24 @@ def test_luk_regime():
 
 def test_luk_summary_and_now():
     s = S.build_luk_summary({"long": luk()}, "SHORT")
-    assert "ส่วนใหญ่โดน stop" in s["verdict"] and "regime LONG" in s["verdict"] and "DEFENSIVE" in s["verdict"]
+    assert "ส่วนใหญ่โดน stop" in s["verdict"] and "ตลาด 'ขาขึ้น' (LONG)" in s["verdict"] and "ตลาด 'ตั้งรับ' (DEFENSIVE)" in s["verdict"]
     assert "เข้าได้จริง 32%" in s["detail"] and "โดน stop วันเข้า 65%" in s["detail"]
-    assert s["now"].startswith("วันนี้ regime = SHORT") and "ตัวอย่างน้อย" in s["now"]
+    assert s["now"].startswith("วันนี้ตลาด 'ขาลงชัด' (SHORT)") and "ตัวอย่างน้อย" in s["now"]
     d_ = S.build_luk_summary({"long": luk()}, "DEFENSIVE")
     assert "ระวัง" in d_["now"]
     assert S.build_luk_summary({"long": luk()}, None)["now"] is None
     assert S.build_luk_summary({"long": {}}, "LONG") is None
+
+
+def test_regime_thai_names_and_no_bare_codes():
+    import re
+    assert C_.regime_name("LONG") == "'ขาขึ้น' (LONG)" and C_.regime_name("MIXED") == "'ก้ำกึ่ง' (MIXED)"
+    assert C_.regime_name("DEFENSIVE") == "'ตั้งรับ' (DEFENSIVE)" and C_.regime_name("SHORT") == "'ขาลงชัด' (SHORT)"
+    assert C_.regime_name("WEIRD") == "WEIRD"                                  # ไม่รู้จัก → ค่าเดิม ไม่พัง
+    s = S.build_luk_summary({"long": luk()}, "SHORT")
+    text = " ".join([s["verdict"], s["detail"], s["now"]] + [c["value"] + " " + c["note"] for c in s["cards"]])
+    for code in ("LONG", "MIXED", "DEFENSIVE", "SHORT"):                       # รหัสอังกฤษต้องอยู่ในวงเล็บเท่านั้น
+        assert not re.search(r"(?<![(])" + code + r"(?![)])", text), code
 
 
 if __name__ == "__main__":

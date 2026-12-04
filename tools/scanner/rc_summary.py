@@ -186,13 +186,13 @@ def luk_card_regime(lg: dict) -> dict:
     grade = ("bad" if ba < r["best_avg_min"] else
              "mixed" if wa < 0 and ba - wa >= r["spread_mixed_min"] else
              "good" if wa >= 0 else "ok")
-    note = (f"ดีสุด {best['regime']} {_n(ba, sign=True)} ชนะ {_p0(best['r10']['win_pct'])} ({best['r10']['n']} ครั้ง) · "
-            f"แย่สุด {worst['regime']} {_n(wa, sign=True)} ชนะ {_p0(worst['r10']['win_pct'])} ({worst['r10']['n']} ครั้ง)")
+    note = (f"ดีสุด {C.regime_name(best['regime'])} {_n(ba, sign=True)} ชนะ {_p0(best['r10']['win_pct'])} ({best['r10']['n']} ครั้ง) · "
+            f"แย่สุด {C.regime_name(worst['regime'])} {_n(wa, sign=True)} ชนะ {_p0(worst['r10']['win_pct'])} ({worst['r10']['n']} ครั้ง)")
     sm = [g for g in gs if g.get("small_sample")]
     if sm:
-        note += " · " + ", ".join(f"{g['regime']} {_n(g['r10']['avg'], sign=True)}" for g in sm) + f" ({C.SMALL_TEXT} ไม่ใช้ชี้ขาด)"
+        note += " · " + ", ".join(f"{C.regime_name(g['regime'])} {_n(g['r10']['avg'], sign=True)}" for g in sm) + f" ({C.SMALL_TEXT} ไม่ใช้ชี้ขาด)"
     label = "ได้ผลเฉพาะบาง regime" if grade == "mixed" else None
-    return _card("regime", q, f"{best['regime']} {_n(ba, sign=True)} · {worst['regime']} {_n(wa, sign=True)}",
+    return _card("regime", q, f"{C.regime_name(best['regime'])} {_n(ba, sign=True)} · {C.regime_name(worst['regime'])} {_n(wa, sign=True)}",
                  "ผลเฉลี่ย 10 วัน regime ดีสุด vs แย่สุด", note, grade, label)
 
 
@@ -209,8 +209,8 @@ def build_luk_summary(luk: dict, today_regime: str | None) -> dict | None:
     p1 = {"good": "เข้าแล้วได้ผลดี", "ok": "เข้าแล้วผลเฉลี่ยเป็นบวกเล็กน้อย",
           "mixed": "เข้าแล้วถือครบได้บวก แต่ส่วนใหญ่โดน stop ตั้งแต่วันเข้า",
           "bad": "เข้าแล้วขาดทุนเฉลี่ย", "na": "ข้อมูลผลหลังเข้ายังไม่พอ"}[g2]
-    p2 = {"mixed": f"ได้ผลเฉพาะตอน regime {best} (regime {worst} ขาดทุน)", "good": "ใช้ได้ทุก regime",
-          "bad": "ไม่ได้ผลแม้ใน regime ที่ดีที่สุด", "ok": "ผลใกล้เคียงกันทุก regime", "na": ""}[g3]
+    p2 = {"mixed": f"ได้ผลเฉพาะตอนตลาด {C.regime_name(best)} (ตลาด {C.regime_name(worst)} ขาดทุน)", "good": "ใช้ได้ทุกสภาพตลาด",
+          "bad": "ไม่ได้ผลแม้ในสภาพตลาดที่ดีที่สุด", "ok": "ผลใกล้เคียงกันทุกสภาพตลาด", "na": ""}[g3]
     verdict = p1 + (f" · {p2}" if p2 else "")
     r10, rs = al.get("r10") or {}, al.get("r_stop") or {}
     known = al.get("n_events", 0) - al.get("pending", 0)
@@ -220,7 +220,7 @@ def build_luk_summary(luk: dict, today_regime: str | None) -> dict | None:
     now = None
     if today_regime:
         g10 = (_g_by(lg.get("by_regime") or [], "regime", today_regime) or {}).get("r10") or {}
-        now = f"วันนี้ regime = {today_regime} — {C.REGIME_READ.get(today_regime, '')}"
+        now = f"วันนี้ตลาด {C.regime_name(today_regime)} — {C.REGIME_READ.get(today_regime, '')}"
         if g10.get("avg") is not None:
             now += (f" · ที่ผ่านมาช่วงนี้ผล 10 วันเฉลี่ย {_n(g10['avg'], sign=True)} ชนะ {_p0(g10['win_pct'])} "
                     f"({g10['n']} ครั้ง{_small(g10.get('small_sample'))})")
