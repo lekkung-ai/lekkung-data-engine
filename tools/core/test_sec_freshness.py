@@ -49,7 +49,18 @@ def test_boundary_three_days_ok_four_warn():
     assert sec_status(snaps, date(2026, 12, 3))["stale"]       # 4
 
 
-def test_no_snapshot_at_all_is_stale_and_future_ignored():
+def test_no_snapshot_at_all_is_stale_and_newer_than_due_is_fresh():
     assert sec_status({}, date(2026, 12, 3))["stale"]
     st = sec_status({"2026-12-04": ROW, "2026-12-03": None}, date(2026, 12, 3))
-    assert st["latest_rows"] is None and st["stale"]
+    assert st["latest_rows"] == "2026-12-04" and st["age"] == 0 and not st["stale"]
+
+
+def test_sec_due_date_d_plus_1():
+    from datetime import datetime
+    from tools.core.sec_freshness import sec_due_date
+    bkk = lambda *a: datetime(*a)  # noqa: E731  (naive = already Bangkok time)
+    assert sec_due_date(bkk(2026, 12, 4, 9, 59)) == date(2026, 12, 2)
+    assert sec_due_date(bkk(2026, 12, 4, 18, 30)) == date(2026, 12, 3)   # daily-scan health check time
+    assert sec_due_date(bkk(2026, 12, 7, 18, 30)) == date(2026, 12, 3)   # 7 Dec holiday
+    assert sec_due_date(bkk(2026, 12, 8, 18, 30)) == date(2026, 12, 4)
+    assert sec_due_date(bkk(2026, 12, 11, 18, 30)) == date(2026, 12, 9)  # 10 Dec holiday

@@ -453,7 +453,8 @@ jobs:
           # 3b. Save Research (broker analysis)
           python scripts/save_research.py || echo "save_research failed"
 
-          # 4. SEC 59-2 / 246-2 → step แยก "Save SEC 59-2 / 246-2" ด้านล่าง (ไม่กลืน error ด้วย || echo แล้ว)
+          # 4. SEC 59-2 / 246-2: ไม่ได้ทำที่นี่แล้ว — market.sec.or.th ตอบ 403 ตั้งแต่ 2026-11-11 → stockdesk
+          #    news-fetch.yml (scripts/save_sec_from_news.py) สรุปจาก RYT9 / ข่าว SET เช้าวันทำการถัดไป · health check H15 ยังตรวจ
 
           # 5. Compute scan days
           python -X utf8 scripts/compute_scan_days.py || echo "compute_scan_days failed"
@@ -480,16 +481,6 @@ jobs:
 
           # 11. Backfill Sector RS history (time-series Sector & Subsector RS for RRG)
           python -X utf8 scripts/backfill_sector_rs_history.py || echo "backfill_sector_rs_history failed"
-
-      - name: Save SEC 59-2 / 246-2
-        if: steps.run_pipeline.outputs.non_trading != 'true'
-        # เดิมอยู่ใน Post-process ตามด้วย || echo → 2026-11-11..12-03 ก.ล.ต. ตอบ 403 ทุกรอบ แต่ job เขียว
-        # ไม่มีใครรู้ 17 วันทำการ · ตอนนี้: ดึงไม่สำเร็จ = ไม่เขียนทับไฟล์เดิม + ::warning:: + exit 1
-        # → step ขึ้นสีส้ม แต่ continue-on-error ทำให้ job ไม่แดง (ไม่อยู่ใน failed_steps / pipeline_status)
-        # ค้างเกิน 3 วันทำการ → health check H15 WARN · commit ไปกับ safe_push --add-all ของ "Commit and Push to stockdesk"
-        continue-on-error: true
-        working-directory: stockdesk_repo
-        run: python -X utf8 scripts/save_sec_reports.py "$(TZ='Asia/Bangkok' date +%Y-%m-%d)"
 
       - name: Build daily report (/daily-report)
         if: steps.run_pipeline.outputs.non_trading != 'true'

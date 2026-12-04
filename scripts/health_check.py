@@ -49,8 +49,9 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
       (ตัวที่ถูกตัดประจำไม่นับ) · ไม่มีไฟล์ = WARN (รอบแรกหลัง deploy) · วันตลาดไม่เปิด FAIL ลดเป็น WARN (ไม่มีอะไรถูก push)
       · วัน NON_TRADING_DAY ตรงวันจันทร์–ศุกร์ที่ไม่อยู่ในรายการวันหยุด SET (tools/core/set_holidays.py) → WARN เพิ่ม 1 แถว
       "อาจเป็นแหล่งข้อมูลล่ม ไม่ใช่วันหยุด" (run_all.py แยกไม่ออกเมื่อ Yahoo + TradingView ล่มพร้อมกัน)
-  H15 (WARN) รายงาน ก.ล.ต. 59-2 / 246-2 (stockdesk data/history/<วัน>/r59.json, r246.json จาก save_sec_reports.py):
-      วันล่าสุดที่มีรายการจริงเก่ากว่าวันอ้างอิงเกิน SEC_MAX_TRADING_DAYS วันทำการ (นับด้วย tools/core/set_holidays.py)
+  H15 (WARN) รายงาน ก.ล.ต. 59-2 / 246-2 (stockdesk data/history/<วัน>/r59.json, r246.json จาก save_sec_from_news.py
+      ใน news-fetch.yml · ข้อมูลของวัน D มาเช้าวันทำการถัดไป): วันล่าสุดที่มีรายการจริงเก่ากว่าวันที่ควรมี
+      (sec_due_date) เกิน SEC_MAX_TRADING_DAYS วันทำการ (นับด้วย tools/core/set_holidays.py)
       → WARN พร้อมวันล่าสุดที่ดึงสำเร็จ (ไม่มีไฟล์ = ดึงไม่สำเร็จ · rows: [] + fetched_ok = ดึงได้แต่ไม่มีรายการ)
       (2026-11-11..12-03 ก.ล.ต. ตอบ 403 ทุกรอบ แต่ job เขียว 17 วันทำการ — tools/core/sec_freshness.py)
 
@@ -89,7 +90,7 @@ sys.path.append(str(ROOT))
 from config import HISTORY_DIR, PRICE_FRESHNESS_FILE, RESULTS_DIR  # noqa: E402
 from tools.core import price_freshness  # noqa: E402
 from tools.core.set_holidays import non_trading_warning  # noqa: E402
-from tools.core.sec_freshness import SEC_MAX_TRADING_DAYS, has_real_rows, sec_status  # noqa: E402
+from tools.core.sec_freshness import SEC_MAX_TRADING_DAYS, has_real_rows, sec_due_date, sec_status  # noqa: E402
 from tools.core.growth_period import (annual_is_fresh, fy_end_month, quarter_is_fresh, short_fy,  # noqa: E402
                                       short_quarter)
 from tools.core.trading_calendar import index_dates, last_csv_date, reference_date  # noqa: E402
@@ -515,8 +516,10 @@ def check_h12(git: Git, history_dir: Path, ref: date) -> List[Result]:
     return out
 
 
-def check_h15(git: Git, ref: date) -> List[Result]:
-    """อ่านจากวันใหม่สุดย้อนลงไปจนเจอวันที่มีรายการจริง (ปกติอ่านแค่ 1–2 ไฟล์ต่อรายงาน)"""
+def check_h15(git: Git, due: date) -> List[Result]:
+    """due = วันรายงานใหม่สุดที่ควรมีแล้ว (sec_due_date: ข้อมูลของวัน D มาเช้าวันทำการถัดไป) · อ่านจากวันใหม่สุด
+    ย้อนลงไปจนเจอวันที่มีรายการจริง (ปกติอ่านแค่ 1–2 ไฟล์ต่อรายงาน)"""
+    ref = due
     files = git.list_files("data/history/") or []
     by_name: Dict[str, List[str]] = {"r59": [], "r246": []}
     for f in files:
@@ -526,8 +529,6 @@ def check_h15(git: Git, ref: date) -> List[Result]:
     for name, days in by_name.items():
         snaps: Dict[str, Any] = {}
         for d in sorted(days, reverse=True):
-            if d > ref.isoformat():
-                continue
             raw = git.read(f"data/history/{d}/{name}.json")
             try:
                 snaps[d] = load_json(raw)[0] if raw is not None else None
@@ -538,8 +539,9 @@ def check_h15(git: Git, ref: date) -> List[Result]:
         st = sec_status(snaps, ref)
         out.append(("H15", f"SEC {name} has new filings within {SEC_MAX_TRADING_DAYS} trading days",
                     WARN if st["stale"] else True,
-                    f"latest with rows={st['latest_rows'] or 'none'} ({st['age'] if st['age'] is not None else '-'} trading days before ref {ref}) "
-                    f"· latest fetched ok={st['latest_fetch'] or 'none'} · no file for a day = fetch failed (save_sec_reports.py)"))
+                    f"latest with rows={st['latest_rows'] or 'none'} ({st['age'] if st['age'] is not None else '-'} trading days before due {ref}) "
+                    f"· latest fetched ok={st['latest_fetch'] or 'none'} · day D lands D+1 morning via RYT9 / SET news "
+                    f"(stockdesk save_sec_from_news.py in news-fetch.yml) · no file = not fetched yet / failed"))
     return out
 
 
@@ -631,7 +633,7 @@ def main() -> int:
         results += check_h11(args.missing_data_file, ref)
         results += check_h12(git, args.history_dir, ref)
         results += check_h13(git, ref)
-        results += check_h15(git, ref)
+        results += check_h15(git, sec_due_date(datetime.now(BANGKOK_TZ)))
     results += check_h14(args.price_freshness_file, args.non_trading_day)
     if args.non_trading_day:
         results += check_h14_weekday_skip(args.today or datetime.now(BANGKOK_TZ).date())
