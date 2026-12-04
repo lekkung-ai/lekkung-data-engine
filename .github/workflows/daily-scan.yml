@@ -427,7 +427,7 @@ jobs:
           #   rs7_hits luk_hits → report_card_events / build_rs7_bear_leaders
           #   combined → build_overview (scanner Δ dual, วันก่อนหน้า) — เก็บ 10 วันทำการ (retention ด้านล่าง)
           #   nvdr → download_nvdr.py (5-day, อ่าน 10 วัน) — เก็บ 20 วันทำการ
-          # (r59/r246 เขียนลงโฟลเดอร์วันเองโดย save_sec_reports.py) · ไฟล์ใหม่ใน output/ ไม่ถูกเก็บจนกว่าจะเพิ่มชื่อที่นี่
+          # (r59/r246 เขียนลงโฟลเดอร์วันเองโดย stockdesk scripts/save_sec_from_news.py (news-fetch.yml)) · ไฟล์ใหม่ใน output/ ไม่ถูกเก็บจนกว่าจะเพิ่มชื่อที่นี่
           HISTORY_ALLOWLIST="sepa oliver_kell breakout oneil lekkung lekkung_daytrade ppbp market_stage weinstein rs_ranking topmover_ranking breadth universe_changes rs7_hits luk_hits combined nvdr"
           mkdir -p stockdesk_repo/data/history/$DATESTAMP
           for f in $HISTORY_ALLOWLIST; do
