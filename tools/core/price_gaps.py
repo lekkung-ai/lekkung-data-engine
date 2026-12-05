@@ -94,12 +94,35 @@ def detect_gaps(frames: Mapping[str, pd.DataFrame], index_days: Iterable[date], 
     return scan
 
 
+NanClose = Tuple[int, date, date]  # (จำนวนแถว, วันแรก, วันล่าสุด)
+
+
+def nan_close_stats(df: Optional[pd.DataFrame]) -> Optional[NanClose]:
+    """แถวที่ Volume > 0 แต่ Close ว่าง ในราคาดิบของ Yahoo (ก่อน dropna) — Yahoo รู้ว่ามีการซื้อขายแต่ไม่ส่งราคา
+    (ต้นเหตุ BANPU: แถวแบบนี้ถูก dropna ลบเงียบ) · ไม่มี → None · คอลัมน์ 2 ชั้นของ yfinance ก็อ่านได้"""
+    if df is None or df.empty or "Close" not in df.columns.get_level_values(0):
+        return None
+
+    def col(name: str) -> pd.Series:
+        c = df[name]
+        return c.iloc[:, 0] if isinstance(c, pd.DataFrame) else c
+    vol = pd.to_numeric(col("Volume"), errors="coerce").fillna(0) if "Volume" in df.columns.get_level_values(0) \
+        else pd.Series(0, index=df.index)
+    mask = (col("Close").isna() & (vol > 0)).to_numpy()
+    if not mask.any():
+        return None
+    days = pd.DatetimeIndex(df.index)[mask]
+    return int(mask.sum()), days[0].date(), days[-1].date()
+
+
 def build_payload(scan: GapScan, items: List[Dict[str, Any]], *, settings: Dict[str, Any],
                   reference_date: Optional[date], over_cap: bool = False, tv_fetch_count: int = 0,
+                  nan_close: Optional[Mapping[str, NanClose]] = None,
                   now: Optional[datetime] = None) -> Dict[str, Any]:
     """items: [{ticker, type, forced, missing_days, missing_dates, tv_traded_days, source_used, refill, note}]"""
     now = now or datetime.now(BANGKOK_TZ)
     items = sorted(items, key=lambda x: x["ticker"])
+    nan_close = nan_close or {}
     return {
         "generated_at": now.isoformat(timespec="seconds"),
         "reference_date": str(reference_date) if reference_date else None,
@@ -116,6 +139,10 @@ def build_payload(scan: GapScan, items: List[Dict[str, Any]], *, settings: Dict[
         "over_cap": bool(over_cap),
         "tv_fetch_count": int(tv_fetch_count),
         "items": items,
+        # เพิ่ม: แถวดิบของ Yahoo ที่ Volume > 0 แต่ Close ว่าง (ก่อน dropna · dropna ยังทำเหมือนเดิม)
+        "nan_close_count": len(nan_close),
+        "nan_close_rows": {t: {"rows": n, "first": str(a), "last": str(b)}
+                           for t, (n, a, b) in sorted(nan_close.items())},
     }
 
 

@@ -459,6 +459,7 @@ def retry_single_ticker_download(ticker: str) -> Optional[pd.DataFrame]:
         try:
             df = yf.download(yf_t, period="3y", interval="1d", auto_adjust=True, progress=False)
             if not df.empty:
+                note_nan_close(ticker, df)
                 df = df.dropna(subset=["Close"])
                 if len(df) >= SHORT_HISTORY_MIN_ROWS:
                     return df
@@ -501,6 +502,18 @@ def load_stale_fallback(ticker: str, today: date) -> Optional[Dict[str, Any]]:
 
 
 PRICE_GAPS_FILE = RESULTS_DIR / "price_gaps.json"
+# ticker -> (แถว, วันแรก, วันล่าสุด) ของแถวดิบที่ Volume > 0 แต่ Close ว่าง รอบนี้ (ก่อน dropna · price_gaps.json)
+NAN_CLOSE: Dict[str, Tuple[int, date, date]] = {}
+
+
+def note_nan_close(ticker: str, raw: pd.DataFrame) -> None:
+    """จดแถว Close ว่างก่อน dropna — ไม่แก้ข้อมูล · พังก็ไม่กระทบการโหลด"""
+    try:
+        stats = price_gaps.nan_close_stats(raw)
+    except Exception:  # noqa: BLE001
+        return
+    if stats:
+        NAN_CLOSE[ticker] = stats
 
 
 def price_gap_settings() -> Dict[str, Any]:
@@ -539,7 +552,7 @@ def scan_price_gaps(fresh: Dict[str, pd.DataFrame], still_failed: List[str], tic
             res = price_gaps.RefillResult()
         payload = price_gaps.build_payload(scan, res.items, settings=price_gap_settings(),
                                            reference_date=last_csv_date(index_csv), over_cap=res.over_cap,
-                                           tv_fetch_count=res.fetch_count)
+                                           tv_fetch_count=res.fetch_count, nan_close=NAN_CLOSE)
     except Exception as e:  # noqa: BLE001
         print(f"  ❌ ERROR [Price gaps] ตรวจไม่สำเร็จ: {type(e).__name__}: {e}")
         scan, res = price_gaps.GapScan(), price_gaps.RefillResult()
@@ -555,6 +568,9 @@ def scan_price_gaps(fresh: Dict[str, pd.DataFrame], still_failed: List[str], tic
         if t not in still_failed:
             still_failed.append(t)
     price_gaps.write_json(PRICE_GAPS_FILE, payload)
+    if NAN_CLOSE:
+        print(f"   🕳️ [Price gaps] แถว Yahoo ที่มี Volume แต่ Close ว่าง (ถูก dropna) {len(NAN_CLOSE)} ตัว: "
+              + ", ".join(f"{t}({n} แถว ล่าสุด {b})" for t, (n, a, b) in sorted(NAN_CLOSE.items())))
     if not scan.window:
         print("   ⚠️ [Price gaps] ไม่มีวันที่ของ SET_INDEX.csv — ไม่ได้ตรวจรู")
     elif scan.gaps or scan.market_wide or res.items:
@@ -603,6 +619,7 @@ def download_history_and_build_snapshot() -> None:
     daily_snapshot = []
     success_count = 0
     valid_tickers = []
+    NAN_CLOSE.clear()
     chunk_failed_all: List[str] = []
     fresh: Dict[str, pd.DataFrame] = {}  # ticker -> ราคาที่โหลดสำเร็จรอบนี้ (ยังไม่เขียนไฟล์)
     today = datetime.now().date()
@@ -630,8 +647,10 @@ def download_history_and_build_snapshot() -> None:
                     if yf_t not in data.columns.levels[0]:
                         chunk_failed_all.append(ticker)
                         continue
+                    note_nan_close(ticker, data[yf_t])
                     df = data[yf_t].dropna(subset=["Close"])
                 else:
+                    note_nan_close(ticker, data)
                     df = data.dropna(subset=["Close"])
 
                 if len(df) >= SHORT_HISTORY_MIN_ROWS:

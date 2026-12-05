@@ -457,6 +457,30 @@ def test_end_to_end_calendar_rules_count_original_yahoo(tmp_path, monkeypatch):
                                                            "generated_at": json_load(tmp_path / "new" / "missing.json")["generated_at"]}
 
 
+def test_nan_close_stats_counts_traded_rows_without_close():
+    df = frame(IDX[-10:])
+    df.loc[pd.Timestamp(IDX[-3]), "Close"] = np.nan                    # Volume > 0, Close ว่าง → นับ
+    df.loc[pd.Timestamp(IDX[-1]), "Close"] = np.nan
+    df.loc[pd.Timestamp(IDX[-5]), ["Close", "Volume"]] = [np.nan, 0]   # Volume 0 → ไม่นับ
+    assert pg.nan_close_stats(df) == (2, IDX[-3], IDX[-1])
+    two_level = pd.concat({"BANPU.BK": df}, axis=1).swaplevel(axis=1)  # คอลัมน์ (Price, Ticker) ของ yfinance
+    assert pg.nan_close_stats(two_level) == (2, IDX[-3], IDX[-1])
+    assert pg.nan_close_stats(frame(IDX[-10:])) is None and pg.nan_close_stats(None) is None
+
+
+def test_end_to_end_nan_close_rows_recorded_and_dropna_unchanged(tmp_path, monkeypatch):
+    days = _days(260)
+    yahoo = _universe(days)
+    yahoo["N05"] = yahoo["N05"].copy()
+    yahoo["N05"].loc[pd.Timestamp(days[-40]), "Close"] = np.nan          # Yahoo: มี volume ไม่มีราคา
+    h_new, _ = _env(tmp_path / "new", monkeypatch, yahoo, {}, set_days=days)
+    h_old, _ = _env(tmp_path / "old", monkeypatch, yahoo, {}, set_days=days, disable_gaps=True)
+    assert _read_bytes(h_new) == _read_bytes(h_old)                     # dropna เหมือนเดิม → ไฟล์ราคาเดิมทุกไบต์
+    d = pg.read_json(tmp_path / "new" / "price_gaps.json")
+    assert d["nan_close_count"] == 1
+    assert d["nan_close_rows"] == {"N05": {"rows": 1, "first": str(days[-40]), "last": str(days[-40])}}
+
+
 def test_end_to_end_tv_failure_falls_back_to_previous_tv_file(tmp_path, monkeypatch):
     days = _days(260)
     yahoo = _universe(days)
