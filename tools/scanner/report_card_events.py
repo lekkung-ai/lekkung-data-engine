@@ -417,10 +417,10 @@ def compact_events(evs: list[dict], fields: list) -> dict:
     return {"fields": fields, "rows": [[e.get(f) for f in fields] for e in sorted(evs, key=lambda e: (e["date"], e[sym]))]}
 
 
-def safe_summary(fn, scan: dict, today, warnings: list, name: str):
+def safe_summary(fn, scan: dict, today, warnings: list, name: str, *extra):
     """summary พัง = null + warning (ไม่ทำให้ส่วนอื่นของ scan หาย)"""
     try:
-        return fn(scan, today)
+        return fn(scan, today, *extra)
     except Exception as e:  # noqa: BLE001
         warnings.append(f"{name} summary: ({type(e).__name__}: {e})")
         return None
@@ -490,7 +490,8 @@ def build(history_dir: Path, set_index_file: Path, stockdesk: Path | None, today
             }
             out["rs7"]["buy"]["events"] = compact_events(buys, RS7_EVENT_FIELDS)
             today = _load(today_dir / "rs7.json") if today_dir is not None else None
-            out["rs7"]["summary"] = safe_summary(rc_summary.build_rs7_summary, out["rs7"], ((today or {}).get("phase") or {}).get("today"), warnings, "rs7")
+            out["rs7"]["summary"] = safe_summary(rc_summary.build_rs7_summary, out["rs7"], ((today or {}).get("phase") or {}).get("today"), warnings, "rs7",
+                                             ((today or {}).get("phase") or {}).get("note"))
     except Exception as e:  # noqa: BLE001
         warnings.append(f"rs7: ({type(e).__name__}: {e})")
         out["rs7"] = {}

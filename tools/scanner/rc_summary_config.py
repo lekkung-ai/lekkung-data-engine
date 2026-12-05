@@ -40,7 +40,12 @@ LUK_REGIME = {
 
 GRADE_LABEL = {"good": "ดี", "ok": "พอใช้", "bad": "ยังไม่ดี", "mixed": "ผลแยกกัน", "na": "ข้อมูลไม่พอ"}
 
-PHASE_LABEL = {"A": "A ก่อนจุดต่ำ", "B": "B หลัง low ถึง FTD", "C": "C ขาขึ้นยืนยัน", "neutral": "ไม่อยู่ช่วงไหน"}
+# ป้ายช่วงตลาด — ชุดเดียวกับ stockdesk lib/rcNames.ts PHASE_NAME (B = มี FTD แล้วแต่ยังห่าง high)
+PHASE_LABEL = {"A": "A ก่อนจุดต่ำ", "B": "B หลัง FTD", "C": "C ขาขึ้นยืนยัน", "neutral": "ไม่อยู่ช่วงไหน"}
+# ป้ายเสริมของวัน neutral (rs7.json phase.note จาก scan_rs7.index_features) — ป้ายอย่างเดียว ช่วง/สถิติยังนับเป็น neutral
+# ชุดเดียวกับ stockdesk lib/rcNames.ts PHASE_NOTE_INFO · รหัสที่ไม่รู้จัก → ใช้ป้าย neutral แบบเดิม
+PHASE_NOTE_LABEL = {"WAIT_FTD": "รอ FTD"}
+PHASE_NOTE_READ = {"WAIT_FTD": "เด้งจากจุดต่ำแล้วแต่ยังไม่มี FTD"}
 PHASE_READ = {"A": "ซื้อตอนตลาดยังลง ไม้เล็กเท่านั้น", "B": "ช่วง FTD มีทั้งรอบจริงและรอบหลอก",
               "C": "ช่วงที่ควรได้เปรียบที่สุด", "neutral": "นอกรอบปรับฐาน"}
 # ป้าย regime ภาษาไทย (ค่าใน JSON ไม่เปลี่ยน) — ที่เดียวในฝั่ง data_engine · ชุดเดียวกับ stockdesk lib/rcNames.ts REGIME_TH
