@@ -24,6 +24,16 @@ price_gaps.py — หา "รูกลางไฟล์" ของราคา�
   - TradingView ล้ม → ไฟล์เดิมที่มาจาก TradingView (PRICE_SOURCES_FILE) ถ้าไม่เก่ากว่า PRICE_FALLBACK_MAX_STALE_BUSINESS_DAYS
     ไม่งั้น Yahoo ที่มีรู · ทั้งสองแบบเตือนใน price_gaps.json + H16
 
+Yahoo หยุดส่ง (stale_candidates · เพิ่ม 2026-12): หุ้นที่แท่งล่าสุดไม่สดแต่ยังจดทะเบียน และแถวซื้อขายล่าสุดบน Yahoo
+(รวมแถว Close ว่าง) ไม่เก่ากว่าเกณฑ์ด่าน stale เดิม (60 วันทำการ) → ส่อง TradingView หลังรายชื่อบังคับ + รูกลางข้อมูล
+  - TradingView มีแท่ง Volume > 0 หลังแท่งสุดท้ายของ Yahoo = yahoo_stopped → TradingView ทั้งไฟล์ (เหมือนตัวบังคับ ·
+    ผ่านเกณฑ์ 200 แท่ง / IPO เดิม) · ไม่มีแท่งใหม่ / ไม่รู้จักสัญลักษณ์ = suspended_or_delisted → ลงชื่ออย่างเดียว
+  - แยก type จาก yahoo_missing เพราะคนละอาการ (ส่วนท้ายหายทั้งก้อน vs รูกลางไฟล์) และคนละหลักฐาน (แท่งหลังวันสุดท้าย
+    vs แท่งในวันที่ขาด) — อ่านรายงานแล้วรู้ทันทีว่า Yahoo ทิ้งหุ้นตัวนั้นไปเลย
+
+แถว Close ว่าง (nan_close_stats): แถวดิบที่ Volume > 0 แต่ Close = NaN (ก่อน dropna · dropna ไม่เปลี่ยน) — บันทึกใน
+price_gaps.json และใช้เป็นหลักฐานเสริม: นับอายุ "Yahoo หยุดส่ง" จากแถวนี้ และส่องตัวที่มีแถวนี้ก่อน
+
 ไฟล์ผลลัพธ์ RESULTS_DIR/price_gaps.json (เขียนทุกรอบ ว่างก็เขียน · health_check H16 อ่าน) — โครงสร้างดู build_payload
 """
 import json
@@ -44,6 +54,19 @@ YAHOO_MISSING = "yahoo_missing"  # TradingView มีแท่ง Volume > 0 ใ
 NO_TRADING = "no_trading"        # TradingView ก็ไม่มีแท่ง / Volume 0 → ไม่ได้ซื้อขาย / พักการซื้อขาย · คง Yahoo
 UNCHECKED = "unchecked"          # ยังไม่ได้เช็ค TradingView (ดึงไม่ได้ / เกิน cap)
 FORCED = "forced"                # อยู่ในรายชื่อบังคับ (config) แต่ detector ไม่เจอรู
+# หุ้นที่แท่งล่าสุดไม่สด (detected_as = "stale_tail")
+YAHOO_STOPPED = "yahoo_stopped"  # TradingView มีแท่ง Volume > 0 หลังแท่งสุดท้ายของ Yahoo → ใช้ TradingView ทั้งไฟล์
+SUSPENDED = "suspended_or_delisted"  # TradingView ไม่มีแท่งใหม่ / ไม่รู้จักสัญลักษณ์ → ลงชื่ออย่างเดียว (ด่าน stale เดิมตัดตามปกติ)
+
+# items[].detected_as — ตัวนั้นเข้ามาเพราะอะไร
+HOLE = "hole"                    # รูกลางข้อมูล (แท่งล่าสุดสด)
+STALE_TAIL = "stale_tail"        # Yahoo หยุดส่ง (แท่งล่าสุดไม่สด)
+FORCED_ONLY = "forced_only"      # อยู่ในรายชื่อบังคับอย่างเดียว
+
+try:
+    from tools.core.stock_tv_source import TVSymbolError
+except ImportError:  # รันจาก tools/core โดยตรง
+    from stock_tv_source import TVSymbolError
 
 
 @dataclass
@@ -118,6 +141,8 @@ def nan_close_stats(df: Optional[pd.DataFrame]) -> Optional[NanClose]:
 def build_payload(scan: GapScan, items: List[Dict[str, Any]], *, settings: Dict[str, Any],
                   reference_date: Optional[date], over_cap: bool = False, tv_fetch_count: int = 0,
                   nan_close: Optional[Mapping[str, NanClose]] = None,
+                  stale_not_checked: Optional[Mapping[str, str]] = None,
+                  stale_skipped: Optional[List[str]] = None,
                   now: Optional[datetime] = None) -> Dict[str, Any]:
     """items: [{ticker, type, forced, missing_days, missing_dates, tv_traded_days, source_used, refill, note}]"""
     now = now or datetime.now(BANGKOK_TZ)
@@ -143,14 +168,22 @@ def build_payload(scan: GapScan, items: List[Dict[str, Any]], *, settings: Dict[
         "nan_close_count": len(nan_close),
         "nan_close_rows": {t: {"rows": n, "first": str(a), "last": str(b)}
                            for t, (n, a, b) in sorted(nan_close.items())},
+        # เพิ่ม: หุ้นที่ Yahoo หยุดส่ง (แท่งล่าสุดไม่สด) — ส่อง TradingView / ไม่ส่องเพราะอะไร
+        "stale_checked_count": sum(1 for x in items if x.get("detected_as") == STALE_TAIL),
+        "yahoo_stopped_count": sum(1 for x in items if x["type"] == YAHOO_STOPPED),
+        "suspended_count": sum(1 for x in items if x["type"] == SUSPENDED),
+        "stale_not_checked": dict(sorted((stale_not_checked or {}).items())),
+        "stale_skipped_over_cap": sorted(stale_skipped or []),
     }
 
 
 def gap_item(ticker: str, missing: List[date], *, type_: str, forced: bool = False, tv_traded_days: Optional[int] = None,
-             source_used: str = "yahoo", refill: str = "not_needed", note: str = "") -> Dict[str, Any]:
+             source_used: str = "yahoo", refill: str = "not_needed", note: str = "",
+             detected_as: str = HOLE) -> Dict[str, Any]:
     return {
         "ticker": ticker,
         "type": type_,
+        "detected_as": detected_as,
         "forced": forced,
         "missing_days": len(missing),
         "missing_dates": [str(d) for d in missing[-MAX_DATES_LISTED:]],
@@ -181,6 +214,40 @@ class RefillResult:
     yahoo_frames: Dict[str, pd.DataFrame] = field(default_factory=dict)
     over_cap: bool = False
     fetch_count: int = 0
+    stale_skipped: List[str] = field(default_factory=list)  # Yahoo หยุดส่งแต่ไม่ได้ส่อง (เพดานเต็ม)
+    stale_not_checked: Dict[str, str] = field(default_factory=dict)  # ไม่ส่องเพราะ (ไม่จดทะเบียน / เก่าเกิน)
+
+
+def stale_candidates(scan: GapScan, index_days: Iterable[date], *, sources: Optional[Mapping[str, str]],
+                     listed: Iterable[str], max_age: int, nan_close: Optional[Mapping[str, NanClose]] = None,
+                     ) -> Tuple[List[str], Dict[str, str]]:
+    """หุ้นที่แท่งล่าสุดไม่สด (scan.stale) ตัวไหนควรส่อง TradingView ว่า "Yahoo หยุดส่ง" ไหม
+
+      - ต้องยังจดทะเบียน (Source ใน listed) — Source อื่น / ไม่อยู่ในรายชื่อ → ไม่ส่อง
+      - ไม่เก่าเกินเกณฑ์ที่ด่าน stale เดิมตัด (max_age วันทำการ · นับแบบ find_stale_files: np.busday_count)
+        "วันล่าสุด" = แถวล่าสุดที่ Yahoo บอกว่ามีการซื้อขาย = max(แท่งสุดท้ายที่มีราคา, แถว Volume > 0 ที่ Close ว่าง)
+        (BANPU: แท่งที่มีราคา 08-11 = 83 วันทำการ แต่ Yahoo ยังส่ง Volume วันที่ 12-04 มา → 0 วัน → ส่อง)
+      - เรียง: มีแถว Close ว่างก่อน (หลักฐานว่า Yahoo ทิ้งวันที่ซื้อขายจริง) → แถวว่างมากก่อน → ใหม่กว่าก่อน
+    คืน (รายชื่อเรียงตามลำดับส่อง, {ticker: เหตุผลที่ไม่ส่อง})"""
+    idx = sorted(set(index_days))
+    if not idx or not scan.stale:
+        return [], {}
+    ref, listed, nan_close = idx[-1], set(listed), nan_close or {}
+    cands: List[Tuple[int, int, str]] = []
+    skipped: Dict[str, str] = {}
+    for t, last in scan.stale.items():
+        src = (sources or {}).get(t)
+        if src not in listed:
+            skipped[t] = f"source={src or 'not in active_symbols'} (ไม่อยู่ในรายชื่อที่ยังจดทะเบียน)"
+            continue
+        nc = nan_close.get(t)
+        last_sign = max(last, nc[2]) if nc else last
+        age = int(np.busday_count(last_sign, ref))
+        if age > max_age:
+            skipped[t] = f"แถวซื้อขายล่าสุดบน Yahoo {last_sign} เก่า {age} วันทำการ > {max_age} (ด่าน stale เดิมตัดอยู่แล้ว)"
+            continue
+        cands.append((-(nc[0] if nc else 0), age, t))
+    return [t for _, _, t in sorted(cands)], skipped
 
 
 def _bdays_after(d: date, today: date) -> int:
@@ -211,19 +278,29 @@ def _missing_for(ticker: str, frames: Mapping[str, pd.DataFrame], scan: GapScan)
 def refill_from_tradingview(frames: Mapping[str, pd.DataFrame], scan: GapScan, universe: Iterable[str], *,
                             forced: Iterable[str], cap: int, fetcher: Callable[[str], pd.DataFrame],
                             prev_sources: Mapping[str, str], history_dir: Path, today: date,
-                            max_stale_bdays: int, keep_years: int = 3) -> RefillResult:
+                            max_stale_bdays: int, keep_years: int = 3, stale: Iterable[str] = ()) -> RefillResult:
     """ตัดสินว่าหุ้นไหนใช้ราคาจาก TradingView — ไม่แก้ frames เอง (ผู้เรียกเอา replaced / to_stale ไปใช้)
 
-      ต้องดึง = รายชื่อบังคับ (ที่อยู่ใน universe) ∪ หุ้นที่ detector เจอรู
-      เกิน cap → ไม่ดึงเลย (ปัญหาระบบ) · ดึงได้: ตัวบังคับใช้ TV เสมอ · ตัวอื่นใช้ TV เมื่อ TV มีแท่ง Volume > 0
-      ในวันที่ Yahoo ขาด (yahoo_missing) ไม่งั้นคง Yahoo (no_trading) · ดึงไม่ได้ → ไฟล์เดิมที่มาจาก TV ถ้าไม่เก่ากว่า
-      max_stale_bdays วันทำการ ไม่งั้น Yahoo ที่มีรู + เตือน (ห้ามเงียบ)"""
+      ต้องดึง (เรียงตามความสำคัญ) = รายชื่อบังคับ (ที่อยู่ใน universe) ∪ หุ้นที่ detector เจอรู → แล้วหุ้นที่ Yahoo
+      หยุดส่ง (stale: เรียงแล้วจาก stale_candidates)
+      - บังคับ + รู เกิน cap → ไม่ดึงเลย (ปัญหาระบบ · เหมือนเดิม) · ไม่เกิน → ดึงครบ แล้วส่องหุ้นหยุดส่งตามลำดับจนเต็ม
+        cap ที่เหลือ ตัวที่ไม่ได้ส่อง → stale_skipped (เตือน)
+      - ตัวบังคับใช้ TV เสมอ · รู: ใช้ TV เมื่อ TV มีแท่ง Volume > 0 ในวันที่ Yahoo ขาด (yahoo_missing) ไม่งั้นคง Yahoo
+        (no_trading) · หยุดส่ง: ใช้ TV เมื่อ TV มีแท่ง Volume > 0 หลังแท่งสุดท้ายของ Yahoo (yahoo_stopped) ไม่งั้น /
+        TV ไม่รู้จักสัญลักษณ์ → suspended_or_delisted (ลงชื่ออย่างเดียว)
+      - ดึงไม่ได้ → ไฟล์เดิมที่มาจาก TV ถ้าไม่เก่ากว่า max_stale_bdays วันทำการ ไม่งั้น Yahoo ที่มีรู + เตือน (ห้ามเงียบ)"""
     res = RefillResult()
     uni = set(universe)
     forced_in = [t for t in dict.fromkeys(forced) if t in uni]
-    need = sorted(set(scan.gaps) | set(forced_in))
-    res.over_cap = len(need) > cap
+    high = sorted(set(scan.gaps) | set(forced_in))
+    low = [t for t in dict.fromkeys(stale) if t not in set(high)]
+    res.over_cap = len(high) > cap
     cutoff = pd.Timestamp(today) - pd.DateOffset(years=keep_years)
+
+    def detected(t: str) -> str:
+        if t in scan.gaps:
+            return HOLE
+        return STALE_TAIL if t in scan.stale and (t in low or t in forced_in) else FORCED_ONLY
 
     def fail(t: str, missing: List[date], type_: str, status: str, note: str) -> None:
         path = history_dir / f"{t}.csv"
@@ -237,13 +314,21 @@ def refill_from_tradingview(frames: Mapping[str, pd.DataFrame], scan: GapScan, u
             src = SRC_NONE
         res.sources[t] = src
         res.items.append(gap_item(t, missing, type_=type_, forced=t in forced_in, source_used=src,
-                                  refill=status, note=note))
+                                  refill=status, note=note, detected_as=detected(t)))
 
-    for t in need:
+    for t in high + low:
         missing = _missing_for(t, frames, scan)
+        is_stale = detected(t) == STALE_TAIL
         if res.over_cap:
             fail(t, missing, UNCHECKED, "skipped_over_cap" if t not in forced_in else "failed",
-                 f"ต้องดึง {len(need)} ตัว > cap {cap} — ไม่ดึง TradingView รอบนี้")
+                 f"บังคับ + รูกลางข้อมูล {len(high)} ตัว > cap {cap} — ไม่ดึง TradingView รอบนี้")
+            if t in low:
+                res.stale_skipped.append(t)
+            continue
+        if t in low and res.fetch_count >= cap:
+            res.stale_skipped.append(t)
+            fail(t, missing, UNCHECKED, "skipped_over_cap",
+                 f"เพดาน TradingView {cap} ตัวเต็มแล้ว (ให้รายชื่อบังคับ + รูกลางข้อมูลก่อน) — ไม่ได้ส่องรอบนี้")
             continue
         res.fetch_count += 1
         try:
@@ -253,22 +338,43 @@ def refill_from_tradingview(frames: Mapping[str, pd.DataFrame], scan: GapScan, u
             yahoo = frames.get(t)
             if yahoo is not None and not yahoo.empty and tv.index[-1] < pd.DatetimeIndex(yahoo.index)[-1]:
                 raise RuntimeError(f"TradingView last bar {tv.index[-1].date()} older than Yahoo")
+        except TVSymbolError as e:
+            if t in low:  # หยุดส่ง + TV ไม่รู้จัก = เพิกถอน / เปลี่ยนชื่อ → ลงชื่ออย่างเดียว
+                res.items.append(gap_item(t, missing, type_=SUSPENDED, tv_traded_days=0, source_used=SRC_YAHOO,
+                                          refill="not_needed", note="TradingView ไม่รู้จักสัญลักษณ์ (เพิกถอน / เปลี่ยนชื่อ?)",
+                                          detected_as=STALE_TAIL))
+            else:
+                fail(t, missing, UNCHECKED, "failed", f"TradingView: {type(e).__name__}: {e}"[:200])
+            continue
         except Exception as e:  # noqa: BLE001 - ทุกแบบ = TradingView ใช้ไม่ได้รอบนี้
             fail(t, missing, UNCHECKED, "failed", f"TradingView: {type(e).__name__}: {e}"[:200])
             continue
         vol = {ts.date(): v for ts, v in tv["Volume"].items()}
         traded = sum(1 for d in missing if vol.get(d, 0) > 0)
-        type_ = YAHOO_MISSING if traded else (NO_TRADING if t in scan.gaps else FORCED)
-        if t in forced_in or type_ == YAHOO_MISSING:
+        if is_stale:
+            yahoo = frames.get(t)
+            y_last = pd.DatetimeIndex(yahoo.index)[-1] if yahoo is not None and not yahoo.empty else None
+            after = int(((tv.index > y_last) & (tv["Volume"] > 0)).sum()) if y_last is not None else len(tv)
+            type_ = YAHOO_STOPPED if after else SUSPENDED
+            traded = after
+        else:
+            type_ = YAHOO_MISSING if traded else (NO_TRADING if t in scan.gaps else FORCED)
+        if t in forced_in or type_ in (YAHOO_MISSING, YAHOO_STOPPED):
             res.replaced[t] = tv[tv.index >= cutoff]
             res.sources[t] = SRC_TV
             res.items.append(gap_item(t, missing, type_=type_, forced=t in forced_in, tv_traded_days=traded,
-                                      source_used=SRC_TV, refill="ok",
+                                      source_used=SRC_TV, refill="ok", detected_as=detected(t),
                                       note=f"TradingView ทั้งไฟล์ {len(res.replaced[t])} แท่ง "
                                            f"({res.replaced[t].index[0].date()} → {res.replaced[t].index[-1].date()})"))
+        elif type_ == SUSPENDED:
+            res.items.append(gap_item(t, missing, type_=type_, tv_traded_days=0, source_used=SRC_YAHOO,
+                                      refill="not_needed", detected_as=STALE_TAIL,
+                                      note=f"TradingView ก็ไม่มีแท่งใหม่หลัง {pd.DatetimeIndex(frames[t].index)[-1].date()} "
+                                           f"(พักการซื้อขาย / ไม่มีการซื้อขาย)"))
         else:
             res.items.append(gap_item(t, missing, type_=type_, tv_traded_days=0, source_used=SRC_YAHOO,
-                                      refill="not_needed", note="TradingView ก็ไม่มีการซื้อขายวันนั้น"))
+                                      refill="not_needed", note="TradingView ก็ไม่มีการซื้อขายวันนั้น",
+                                      detected_as=detected(t)))
     return res
 
 

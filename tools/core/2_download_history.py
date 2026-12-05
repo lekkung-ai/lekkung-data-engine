@@ -54,7 +54,7 @@ from config import (CHUNK_SIZE, DAILY_FILE, FULL_HISTORY_MIN_ROWS, FUND_WORKERS,
                     SET_INDEX_FETCH_PERIOD,
                     SET_INDEX_YF_SYMBOL, SHORT_HISTORY_FILE, SHORT_HISTORY_MIN_ROWS,
                     SYMBOLS_FILE)
-from tools.scanner.utils import load_symbol_sources  # noqa: E402
+from tools.scanner.utils import STALE_TRADING_DAYS_LISTED, load_symbol_sources  # noqa: E402
 
 # Source ใน active_symbols ที่ถือว่ายังจดทะเบียนอยู่ (เหมือน _LISTED_SOURCES ของ iter_stock_files)
 LISTED_SOURCES = frozenset({"tv", "grace", "listed"})
@@ -525,6 +525,7 @@ def price_gap_settings() -> Dict[str, Any]:
         "forced_tickers": list(PRICE_GAP_TV_FORCED),
         "tv_fetch_cap": PRICE_GAP_TV_FETCH_CAP,
         "tv_adjustment": PRICE_GAP_TV_ADJUSTMENT,
+        "stale_max_trading_days": STALE_TRADING_DAYS_LISTED,
     }
 
 
@@ -540,19 +541,27 @@ def scan_price_gaps(fresh: Dict[str, pd.DataFrame], still_failed: List[str], tic
     PRICE_GAPS_FILE (ว่างก็เขียน) · พังเมื่อไร ห้ามล้ม pipeline — เขียนไฟล์ที่บอกว่าตรวจไม่ได้แทน (H16 เตือน)"""
     index_csv = HISTORY_DIR / SET_INDEX_FILE
     try:
+        days = index_dates(index_csv)
         scan = price_gaps.detect_gaps(
-            fresh, index_dates(index_csv), window=PRICE_GAP_WINDOW_DAYS, min_missing=PRICE_GAP_MIN_MISSING_DAYS,
+            fresh, days, window=PRICE_GAP_WINDOW_DAYS, min_missing=PRICE_GAP_MIN_MISSING_DAYS,
             fresh_lag=PRICE_GAP_FRESH_LAG_DAYS, wide_share=PRICE_GAP_MARKET_WIDE_SHARE)
         if scan.window:
+            # Yahoo หยุดส่ง (แท่งล่าสุดไม่สด): ยังจดทะเบียน + ไม่เก่าเกินเกณฑ์ด่าน stale เดิม → ส่อง TradingView
+            # หลังรายชื่อบังคับ + รูกลางข้อมูล (ใช้เพดานเดียวกัน) · ด่าน stale เดิม (iter_stock_files) ไม่เปลี่ยน
+            stale_list, not_checked = price_gaps.stale_candidates(
+                scan, days, sources=load_symbol_sources()[0], listed=LISTED_SOURCES,
+                max_age=STALE_TRADING_DAYS_LISTED, nan_close=NAN_CLOSE)
             res = price_gaps.refill_from_tradingview(
                 fresh, scan, tickers, forced=PRICE_GAP_TV_FORCED, cap=PRICE_GAP_TV_FETCH_CAP, fetcher=fetch_tv_stock,
                 prev_sources=price_gaps.read_sources(PRICE_SOURCES_FILE), history_dir=HISTORY_DIR, today=today,
-                max_stale_bdays=PRICE_FALLBACK_MAX_STALE_BUSINESS_DAYS)
+                max_stale_bdays=PRICE_FALLBACK_MAX_STALE_BUSINESS_DAYS, stale=stale_list)
+            res.stale_not_checked = not_checked
         else:
             res = price_gaps.RefillResult()
         payload = price_gaps.build_payload(scan, res.items, settings=price_gap_settings(),
                                            reference_date=last_csv_date(index_csv), over_cap=res.over_cap,
-                                           tv_fetch_count=res.fetch_count, nan_close=NAN_CLOSE)
+                                           tv_fetch_count=res.fetch_count, nan_close=NAN_CLOSE,
+                                           stale_not_checked=res.stale_not_checked, stale_skipped=res.stale_skipped)
     except Exception as e:  # noqa: BLE001
         print(f"  ❌ ERROR [Price gaps] ตรวจไม่สำเร็จ: {type(e).__name__}: {e}")
         scan, res = price_gaps.GapScan(), price_gaps.RefillResult()
@@ -584,6 +593,9 @@ def scan_price_gaps(fresh: Dict[str, pd.DataFrame], still_failed: List[str], tic
     for x in res.items:
         if x["refill"] == "failed":
             print(f"   ⚠️ [Price gaps] {x['ticker']}: เติมจาก TradingView ไม่สำเร็จ → {x['source_used']} · {x['note']}")
+    if res.stale_skipped and not res.over_cap:
+        print(f"   ⚠️ [Price gaps] Yahoo หยุดส่งแต่ไม่ได้ส่อง TradingView (เพดาน {PRICE_GAP_TV_FETCH_CAP} เต็ม): "
+              + ", ".join(res.stale_skipped))
     return res
 
 

@@ -248,7 +248,8 @@ def test_forced_ticker_with_stale_yahoo_is_refilled():
     res = refill(frames, scan, lambda t: tv, forced=["BANPU"])
     pd.testing.assert_frame_equal(res.replaced["BANPU"], tv)
     (item,) = res.items
-    assert item["forced"] and item["type"] == pg.YAHOO_MISSING and item["missing_days"] == 60
+    assert item["forced"] and item["type"] == pg.YAHOO_STOPPED and item["missing_days"] == 60
+    assert item["detected_as"] == pg.STALE_TAIL
 
 
 def test_forced_ticker_outside_universe_is_ignored():
@@ -323,7 +324,7 @@ def _days(n: int):
 
 
 def _env(tmp_path, monkeypatch, yahoo: dict, tv: dict, *, set_days, disable_gaps=False, prev_sources=None,
-         old_files=None):
+         old_files=None, forced=("BANPU",), symbol_sources=None):
     hist = tmp_path / "history"
     hist.mkdir(parents=True)
     syms = tmp_path / "active_symbols.csv"
@@ -366,7 +367,10 @@ def _env(tmp_path, monkeypatch, yahoo: dict, tv: dict, *, set_days, disable_gaps
     monkeypatch.setattr(dl, "HISTORY_DIR", hist)
     monkeypatch.setattr(dl, "PRICE_SOURCES_FILE", hist / "_price_sources.json")
     monkeypatch.setattr(dl, "PRICE_FRESHNESS_FILE", tmp_path / "meta" / "price_freshness.json")
-    monkeypatch.setattr(dl, "PRICE_GAP_TV_FORCED", ["BANPU"])
+    monkeypatch.setattr(dl, "PRICE_GAP_TV_FORCED", list(forced))
+    if symbol_sources is not None:
+        monkeypatch.setattr(dl, "load_symbol_sources", lambda: ({**{t: "tv" for t in set(yahoo) | set(tv)},
+                                                                 **symbol_sources}, True))
     if disable_gaps:  # พฤติกรรมก่อนมีตัวตรวจรู (ไว้เทียบไฟล์ทีละไบต์)
         monkeypatch.setattr(dl, "scan_price_gaps", lambda fresh, sf, tk, today: pg.RefillResult())
     dl.download_history_and_build_snapshot()
@@ -425,7 +429,8 @@ def test_end_to_end_refill_banpu_gappy_and_illiquid(tmp_path, monkeypatch):
     assert by["GAPPY"]["type"] == pg.YAHOO_MISSING and by["GAPPY"]["missing_days"] == 10
     assert by["ILLIQ"]["type"] == pg.NO_TRADING and by["ILLIQ"]["source_used"] == pg.SRC_YAHOO
     assert by["BANPU"]["forced"] and by["BANPU"]["source_used"] == pg.SRC_TV
-    assert d["yahoo_missing_count"] == 2 and d["refill_failed_count"] == 0 and d["tv_fetch_count"] == 3
+    assert d["yahoo_missing_count"] == 1 and d["yahoo_stopped_count"] == 1                # GAPPY / BANPU
+    assert d["refill_failed_count"] == 0 and d["tv_fetch_count"] == 3
     fr = json_load(tmp_path / "new" / "meta" / "price_freshness.json")
     assert fr["price_sources"] == {"BANPU": "tradingview", "GAPPY": "tradingview"} and fr["tv_refilled_count"] == 2
     assert pg.read_sources(h_new / "_price_sources.json") == {"BANPU": "tradingview", "GAPPY": "tradingview"}
@@ -523,3 +528,169 @@ def test_end_to_end_over_cap_fetches_nothing(tmp_path, monkeypatch, capsys):
     assert d["over_cap"] is True and d["tv_fetch_count"] == 0
     assert "cap" in capsys.readouterr().out
     assert json_load(tmp_path / "meta" / "price_freshness.json")["price_gap_over_cap"] is True
+
+
+# ---- Yahoo หยุดส่ง (แท่งล่าสุดไม่สด) ---------------------------------------------------------------------------
+
+from tools.core.stock_tv_source import TVSymbolError  # noqa: E402
+
+LISTED = {"tv", "grace", "listed"}
+
+
+def stale_universe():
+    frames = normal_universe()
+    frames["STOP"] = frame(IDX[:-20], seed=90)                          # Yahoo หยุด 20 วันทำการก่อน
+    return frames
+
+
+def cands(frames, sources=None, nan_close=None, max_age=60):
+    scan = pg.detect_gaps(frames, IDX, **KW)
+    src = {t: "tv" for t in frames} if sources is None else sources
+    return scan, pg.stale_candidates(scan, IDX, sources=src, listed=LISTED, max_age=max_age, nan_close=nan_close)
+
+
+def test_stale_candidates_listed_recent_only_and_nan_close_extends_age():
+    frames = stale_universe()
+    frames["OLDSTOP"] = frame(IDX[:-70], seed=91)                       # 70 วัน > 60 → ด่านเดิมตัดอยู่แล้ว
+    frames["NANSTOP"] = frame(IDX[:-80], seed=92)                       # 80 วัน แต่ Yahoo ยังส่งแถว Close ว่างเมื่อวาน
+    frames["SMAP"] = frame(IDX[:-10], seed=93)
+    src = {t: "tv" for t in frames} | {"SMAP": "sector_map"}
+    nan = {"NANSTOP": (1, IDX[-2], IDX[-2])}
+    _, (order, skipped) = cands(frames, src, nan)
+    assert order == ["NANSTOP", "STOP"]                                 # มีแถว Close ว่างได้ก่อน
+    assert set(skipped) == {"OLDSTOP", "SMAP"}
+    assert "sector_map" in skipped["SMAP"] and "> 60" in skipped["OLDSTOP"]
+
+
+def test_stale_order_more_nan_rows_then_newer_first():
+    frames = normal_universe()
+    frames["A"] = frame(IDX[:-30], seed=1); frames["B"] = frame(IDX[:-10], seed=2); frames["C"] = frame(IDX[:-5], seed=3)
+    frames["D"] = frame(IDX[:-40], seed=4)
+    nan = {"D": (3, IDX[-9], IDX[-2]), "A": (1, IDX[-2], IDX[-2])}
+    _, (order, _) = cands(frames, nan_close=nan)
+    assert order == ["D", "A", "C", "B"]
+
+
+def test_yahoo_stopped_with_tradingview_bars_is_refilled_whole():
+    frames = stale_universe()
+    tv = tv_frame(IDX, seed=95)
+    res, _ = _refill_stale(frames, lambda t: tv)
+    pd.testing.assert_frame_equal(res.replaced["STOP"], tv)
+    (item,) = res.items
+    assert item["type"] == pg.YAHOO_STOPPED and item["detected_as"] == pg.STALE_TAIL
+    assert item["tv_traded_days"] == 20 and item["source_used"] == pg.SRC_TV and not item["forced"]
+
+
+def _refill_stale(frames, fetcher, *, forced=(), cap=15):
+    scan, (order, skipped) = cands(frames)
+    fetch, calls = counting(fetcher)
+    res = pg.refill_from_tradingview(frames, scan, list(frames) + list(forced), forced=forced, cap=cap, fetcher=fetch,
+                                     prev_sources={}, history_dir=Path("."), today=TODAY, max_stale_bdays=5,
+                                     stale=order)
+    return res, calls
+
+
+def test_yahoo_stopped_but_tradingview_has_no_new_bars_is_label_only():
+    frames = stale_universe()
+    res, _ = _refill_stale(frames, lambda t: tv_frame(IDX[:-20], seed=96))   # TV หยุดวันเดียวกัน
+    assert res.replaced == {} and res.sources == {}
+    (item,) = res.items
+    assert item["type"] == pg.SUSPENDED and item["refill"] == "not_needed" and item["source_used"] == pg.SRC_YAHOO
+
+
+def test_yahoo_stopped_unknown_symbol_is_label_only():
+    frames = stale_universe()
+    res, _ = _refill_stale(frames, lambda t: (_ for _ in ()).throw(TVSymbolError("invalid symbol")))
+    (item,) = res.items
+    assert item["type"] == pg.SUSPENDED and item["refill"] == "not_needed" and "ไม่รู้จักสัญลักษณ์" in item["note"]
+    assert res.sources == {}
+
+
+def test_yahoo_stopped_network_failure_warns():
+    frames = stale_universe()
+    res, _ = _refill_stale(frames, lambda t: (_ for _ in ()).throw(TimeoutError("tv")))
+    (item,) = res.items
+    assert item["refill"] == "failed" and item["detected_as"] == pg.STALE_TAIL and item["source_used"] == pg.SRC_YAHOO_GAPPY
+
+
+def test_priority_forced_and_holes_before_stale_within_cap():
+    frames = normal_universe(30)
+    for i in range(3):
+        frames[f"G{i}"] = frame([d for d in IDX if d != IDX[-5 - i]], seed=40 + i)
+    for i in range(4):
+        frames[f"S{i}"] = frame(IDX[:-(10 + i)], seed=50 + i)              # S0 ใหม่สุด → ส่องก่อน
+    res, calls = _refill_stale(frames, lambda t: tv_frame(IDX, seed=60), forced=["BANPU"], cap=6)
+    assert calls[:4] == ["BANPU", "G0", "G1", "G2"] and calls[4:] == ["S0", "S1"]
+    assert res.stale_skipped == ["S2", "S3"] and not res.over_cap
+    skipped = {x["ticker"]: x["refill"] for x in res.items if x["refill"] == "skipped_over_cap"}
+    assert skipped == {"S2": "skipped_over_cap", "S3": "skipped_over_cap"}
+
+
+def test_holes_over_cap_fetch_nothing_including_stale():
+    frames = normal_universe(40)
+    for i in range(16):
+        frames[f"G{i:02d}"] = frame([d for d in IDX if d != IDX[-2 - i]], seed=100 + i)
+    frames["STOP"] = frame(IDX[:-20], seed=90)
+    res, calls = _refill_stale(frames, lambda t: tv_frame(IDX))
+    assert calls == [] and res.over_cap and res.stale_skipped == ["STOP"]
+
+
+def test_h16_stale_skipped_and_failed_warn_suspended_does_not(tmp_path):
+    ok = [pg.gap_item("F&D", [], type_=pg.SUSPENDED, detected_as=pg.STALE_TAIL)]
+    (row,) = health.check_h16(write_payload(tmp_path, ok), IDX[-1])
+    assert row[2] is True and "F&D" in row[3]
+    p = tmp_path / "price_gaps.json"
+    pg.write_json(p, pg.build_payload(pg.GapScan(window=IDX[-60:], checked=880), [], settings=SETTINGS,
+                                      reference_date=IDX[-1], stale_skipped=["XYZ"]))
+    (row,) = health.check_h16(p, IDX[-1])
+    assert row[2] == "WARN" and "XYZ" in row[3]
+    bad = [pg.gap_item("STOP", IDX[-20:], type_=pg.UNCHECKED, detected_as=pg.STALE_TAIL, refill="failed",
+                       source_used=pg.SRC_YAHOO_GAPPY)]
+    (row,) = health.check_h16(write_payload(tmp_path, bad), IDX[-1])
+    assert row[2] == "WARN" and "STOP" in row[3]
+
+
+def _banpu_case(days):
+    yahoo = _universe(days)
+    banpu = frame(days[:-80], seed=72)
+    last = pd.DataFrame({"Open": [np.nan], "High": [np.nan], "Low": [np.nan], "Close": [np.nan],
+                         "Volume": [11_394_861]}, index=pd.DatetimeIndex([pd.Timestamp(days[-1])]))
+    yahoo["BANPU"] = pd.concat([banpu, last])                           # แท่งสุดท้ายที่มีราคา 80 วันก่อน + แถว Close ว่างวันนี้
+    yahoo["SUSP"] = frame(days[:-12], seed=73)                          # พักการซื้อขาย
+    yahoo["GONE"] = frame(days[:-14], seed=74)                          # TradingView ไม่รู้จัก
+    tv = {"BANPU": tv_frame(days[-85:], seed=82), "SUSP": tv_frame(days[:-12], seed=83), "GONE": TVSymbolError("x")}
+    return yahoo, tv
+
+
+def test_end_to_end_banpu_caught_without_forced_list_same_bytes(tmp_path, monkeypatch):
+    days = _days(260)
+    yahoo, tv = _banpu_case(days)
+    h_auto, calls = _env(tmp_path / "auto", monkeypatch, yahoo, tv, set_days=days, forced=())
+    h_forced, _ = _env(tmp_path / "forced", monkeypatch, yahoo, tv, set_days=days, forced=("BANPU",))
+    h_old, _ = _env(tmp_path / "old", monkeypatch, yahoo, tv, set_days=days, disable_gaps=True)
+    assert calls[0] == "BANPU" and sorted(calls) == ["BANPU", "GONE", "SUSP"]      # มีแถว Close ว่าง → ส่องก่อน
+    auto, forced, old = _read_bytes(h_auto), _read_bytes(h_forced), _read_bytes(h_old)
+    assert auto["BANPU.csv"] == forced["BANPU.csv"]                     # ไม่มีรายชื่อบังคับก็ได้ผลเท่าเดิมทุกไบต์
+    assert auto["BANPU.csv"] != old["BANPU.csv"]
+    for name in old:
+        if name != "BANPU.csv":
+            assert auto[name] == old[name], name                        # SUSP / GONE / หุ้นปกติ เหมือนเดิมทุกไบต์
+    d = pg.read_json(tmp_path / "auto" / "price_gaps.json")
+    by = {x["ticker"]: x for x in d["items"]}
+    assert by["BANPU"]["type"] == pg.YAHOO_STOPPED and not by["BANPU"]["forced"]
+    assert by["SUSP"]["type"] == pg.SUSPENDED and by["GONE"]["type"] == pg.SUSPENDED
+    assert d["yahoo_stopped_count"] == 1 and d["suspended_count"] == 2 and d["stale_checked_count"] == 3
+    assert d["nan_close_rows"]["BANPU"]["rows"] == 1
+    assert json_load(tmp_path / "auto" / "short.json")["tickers"] == {"BANPU": 85}   # เกณฑ์ 200 แท่งเดิม
+    (row,) = health.check_h16(tmp_path / "auto" / "price_gaps.json", days[-1])
+    assert row[2] is True
+
+
+def test_end_to_end_stale_not_listed_is_not_checked(tmp_path, monkeypatch):
+    days = _days(260)
+    yahoo, tv = _banpu_case(days)
+    _, calls = _env(tmp_path, monkeypatch, yahoo, tv, set_days=days, forced=(),
+                    symbol_sources={"SUSP": "sector_map", "GONE": "sector_map", "BANPU": "sector_map"})
+    assert calls == []
+    d = pg.read_json(tmp_path / "price_gaps.json")
+    assert set(d["stale_not_checked"]) == {"BANPU", "SUSP", "GONE"} and d["items"] == []

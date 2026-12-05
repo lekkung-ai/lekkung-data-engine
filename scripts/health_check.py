@@ -59,6 +59,8 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
       TradingView ไม่สำเร็จ · หุ้นที่ยังไม่ได้เช็ค TradingView (unchecked) · จำนวนที่ต้องดึงเกิน cap (over_cap = น่าจะเป็น
       ปัญหาระบบ ไม่ดึงทีละตัว) · วันข้อมูลหายทั้งตลาด (ไม่มีแถว) ภายใน MISSING_DATA_RECENT_BUSINESS_DAYS วันทำการ
       → WARN พร้อมรายชื่อ · no_trading (TradingView ก็ไม่มีแท่ง = ไม่ได้ซื้อขาย) ไม่เตือน · ไม่มีไฟล์ = WARN
+      · Yahoo หยุดส่ง (แท่งล่าสุดไม่สด แต่ยังจดทะเบียน): เติมไม่สำเร็จ / ไม่ได้ส่องเพราะเพดานเต็ม → WARN
+      · suspended_or_delisted (TradingView ก็ไม่มีแท่งใหม่ / ไม่รู้จักสัญลักษณ์) ลงชื่อ ไม่เตือน
 
 วันที่ตลาดไม่เปิด (--non-trading-day = run_all.py ข้ามทั้งรอบ "NON_TRADING_DAY"): ไม่มีอะไรถูก
 copy / push ในรอบนั้น → ข้อที่เทียบกับ "run นี้" (H3 generated_at ของ run นี้, H4 combined.json เทียบ
@@ -589,11 +591,19 @@ def check_h16(path: Path, ref: Optional[date]) -> List[Result]:
             wide.append(f"{day} ({x.get('absent')}/{x.get('rows')})")
     refilled = [x.get("ticker") for x in items if str(x.get("source_used", "")).startswith("tradingview")]
     no_trading = [x.get("ticker") for x in items if x.get("type") == price_gaps.NO_TRADING]
-    problems = bool(failed or unchecked or wide or d.get("over_cap"))
-    over = (f"OVER CAP: {d.get('gap_count')} gap stocks > cap {d.get('tv_fetch_cap')} - looks systemic, nothing fetched · "
+    # Yahoo หยุดส่ง (แท่งล่าสุดไม่สด · เพิ่ม 2026-12)
+    stale_items = [x for x in items if x.get("detected_as") == price_gaps.STALE_TAIL]
+    stale_failed = [x.get("ticker") for x in stale_items if x.get("refill") == "failed"]
+    stale_skipped = [str(t) for t in d.get("stale_skipped_over_cap") or []]
+    stopped = [x.get("ticker") for x in stale_items if x.get("type") == price_gaps.YAHOO_STOPPED]
+    suspended = [x.get("ticker") for x in stale_items if x.get("type") == price_gaps.SUSPENDED]
+    problems = bool(failed or unchecked or wide or d.get("over_cap") or stale_skipped)
+    over = (f"OVER CAP: forced + gap stocks > cap {d.get('tv_fetch_cap')} - looks systemic, nothing fetched · "
             if d.get("over_cap") else "")
+    stale_txt = (f"Yahoo stopped: refill failed={stale_failed or 'none'} · not checked (cap full)={stale_skipped or 'none'}"
+                 f" · from TradingView={stopped or 'none'} · suspended/delisted (label only)={suspended or 'none'} · ")
     return [("H16", title, WARN if problems else True,
-             f"{over}refill failed={failed or 'none'} · unchecked={unchecked or 'none'} · "
+             f"{over}{stale_txt}refill failed={failed or 'none'} · unchecked={unchecked or 'none'} · "
              f"market-wide missing days (recent)={wide or 'none'} · from TradingView={refilled or 'none'} · "
              f"no trading (TV also empty)={no_trading or 'none'} · checked={d.get('checked_count')} "
              f"window={d.get('window_days')}d · not fresh (not checked)={d.get('stale_count')}")]

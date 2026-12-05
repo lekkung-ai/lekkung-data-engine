@@ -33,6 +33,11 @@ TV_STOCK_ATTEMPTS = 2
 OHLCV = ["Open", "High", "Low", "Close", "Volume"]
 
 
+class TVSymbolError(RuntimeError):
+    """TradingView ไม่รู้จักสัญลักษณ์ (symbol_error "invalid symbol") — เพิกถอน / เปลี่ยนชื่อ · ไม่ลองซ้ำ
+    (ต่างจากเน็ตล่ม / timeout ซึ่งเป็น RuntimeError / TimeoutError ทั่วไป)"""
+
+
 def tv_symbol(ticker: str) -> str:
     """BANPU -> SET:BANPU · F&D -> SET:F&D (TradingView ใช้ชื่อเดียวกับ SET รวม &)"""
     return f"SET:{ticker}"
@@ -59,7 +64,9 @@ async def _fetch_bars_async(symbol: str, n_bars: int, adjustment: str) -> list:
                     continue
                 msg = json.loads(part)
                 m = msg.get("m")
-                if m in ("symbol_error", "series_error", "critical_error"):
+                if m == "symbol_error":
+                    raise TVSymbolError(f"TradingView {m}: {part[:200]}")
+                if m in ("series_error", "critical_error"):
                     raise RuntimeError(f"TradingView {m}: {part[:200]}")
                 if m == "timescale_update":
                     return msg["p"][1]["sds_1"]["s"]
@@ -98,6 +105,8 @@ def fetch_stock_daily(ticker: str, n_bars: int, adjustment: str,
             rows = asyncio.run(asyncio.wait_for(
                 _fetch_bars_async(tv_symbol(ticker), n_bars, adjustment), timeout=TV_TIMEOUT_SEC))
             break
+        except TVSymbolError:
+            raise
         except Exception as e:  # noqa: BLE001 - ทุกแบบถือว่าล้ม แล้วลองใหม่
             err = e
             if attempt < TV_STOCK_ATTEMPTS:
