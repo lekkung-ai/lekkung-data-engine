@@ -260,6 +260,8 @@ def test_holiday_gate_unit():
     from tools.core.set_holidays import holiday_gate
     assert holiday_gate(date(2026, 12, 31))[0] is True
     assert holiday_gate(date(2026, 12, 30))[0] is False
-    skip, msg = holiday_gate(date(2027, 1, 4))  # จ. ปีที่ยังไม่มีตาราง → ไม่ข้าม แต่บอกไว้
-    assert skip is False and "2027" in msg
-    assert holiday_gate(date(2027, 1, 2))[0] is True  # เสาร์ ยังข้ามได้แม้ไม่มีตาราง
+    assert holiday_gate(date(2027, 1, 1))[0] is True   # วันขึ้นปีใหม่ 2027 (ศ.) อยู่ในตาราง 2027
+    assert holiday_gate(date(2027, 1, 4))[0] is False  # จ. วันทำการ
+    skip, msg = holiday_gate(date(2028, 1, 3))  # จ. ปีที่ยังไม่มีตาราง → ไม่ข้าม แต่บอกไว้
+    assert skip is False and "2028" in msg
+    assert holiday_gate(date(2028, 1, 1))[0] is True  # เสาร์ ยังข้ามได้แม้ไม่มีตาราง

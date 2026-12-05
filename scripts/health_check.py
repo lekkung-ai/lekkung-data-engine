@@ -61,6 +61,9 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
       → WARN พร้อมรายชื่อ · no_trading (TradingView ก็ไม่มีแท่ง = ไม่ได้ซื้อขาย) ไม่เตือน · ไม่มีไฟล์ = WARN
       · Yahoo หยุดส่ง (แท่งล่าสุดไม่สด แต่ยังจดทะเบียน): เติมไม่สำเร็จ / ไม่ได้ส่องเพราะเพดานเต็ม → WARN
       · suspended_or_delisted (TradingView ก็ไม่มีแท่งใหม่ / ไม่รู้จักสัญลักษณ์) ลงชื่อ ไม่เตือน
+  H17 (WARN) รายการวันหยุด SET 2 ชุดต้องตรงกัน: tools/core/set_holidays.py (_HOLIDAYS + SPECIAL) กับ stockdesk
+      lib/setHolidays.ts (HOLIDAYS + SPECIAL · อ่านเป็นข้อความ ไม่รัน node) → ต่างกัน = WARN บอกวันที่ขาด/เกินใน .ts
+      · อ่าน/แยกไฟล์ .ts ไม่ได้ = WARN บอกเหตุ (ไม่ทำให้ job แดง)
 
 วันที่ตลาดไม่เปิด (--non-trading-day = run_all.py ข้ามทั้งรอบ "NON_TRADING_DAY"): ไม่มีอะไรถูก
 copy / push ในรอบนั้น → ข้อที่เทียบกับ "run นี้" (H3 generated_at ของ run นี้, H4 combined.json เทียบ
@@ -96,7 +99,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
 from config import HISTORY_DIR, PRICE_FRESHNESS_FILE, RESULTS_DIR  # noqa: E402
 from tools.core import price_freshness, price_gaps  # noqa: E402
-from tools.core.set_holidays import non_trading_warning  # noqa: E402
+from tools.core.set_holidays import SPECIAL as SET_SPECIAL, _HOLIDAYS as SET_HOLIDAYS, non_trading_warning  # noqa: E402
 from tools.core.sec_freshness import SEC_MAX_TRADING_DAYS, has_real_rows, sec_due_date, sec_status  # noqa: E402
 from tools.core.growth_period import (annual_is_fresh, fy_end_month, quarter_is_fresh, short_fy,  # noqa: E402
                                       short_quarter)
@@ -617,6 +620,59 @@ def check_h14_weekday_skip(today: date) -> List[Result]:
     return [("H14", "NON_TRADING_DAY on a weekday is a listed SET holiday", WARN, msg)]
 
 
+# H17 — วันหยุด SET ใน stockdesk (คัดลอกจาก tools/core/set_holidays.py ด้วยมือ)
+SET_HOLIDAYS_TS = "lib/setHolidays.ts"
+
+
+def parse_ts_holidays(text: str) -> Optional[Tuple[Dict[int, set], set]]:
+    """lib/setHolidays.ts (ข้อความ) → ({ปี: {date}}, {date ของ SPECIAL}) · หา HOLIDAYS / SPECIAL ไม่เจอ = None
+    รูปแบบ: const HOLIDAYS = { 2026: ['01-01', ...], ... }; · const SPECIAL = ['2026-10-16', ...];"""
+    code = re.sub(r"//[^\n]*", "", text)  # ตัดคอมเมนต์ท้ายบรรทัด (ชื่อวันหยุด)
+    m_h = re.search(r"const\s+HOLIDAYS\b[^=]*=\s*\{(.*?)\};", code, re.S)
+    m_s = re.search(r"const\s+SPECIAL\b[^=]*=\s*\[(.*?)\];", code, re.S)
+    if not m_h or not m_s:
+        return None
+    holidays: Dict[int, set] = {}
+    try:
+        for y, body in re.findall(r"(\d{4})\s*:\s*\[(.*?)\]", m_h.group(1), re.S):
+            holidays[int(y)] = {date.fromisoformat(f"{y}-{md}") for md in re.findall(r"['\"](\d\d-\d\d)['\"]", body)}
+        special = {date.fromisoformat(s) for s in re.findall(r"['\"](\d{4}-\d\d-\d\d)['\"]", m_s.group(1))}
+    except ValueError:
+        return None
+    if not holidays:
+        return None
+    return holidays, special
+
+
+def check_h17(git: Git, py_holidays: Optional[Dict[int, Any]] = None,
+              py_special: Optional[Dict[date, str]] = None) -> List[Result]:
+    title = "SET holidays: set_holidays.py = stockdesk lib/setHolidays.ts"
+    py_holidays = SET_HOLIDAYS if py_holidays is None else py_holidays
+    py_special = SET_SPECIAL if py_special is None else py_special
+    raw = git.read(SET_HOLIDAYS_TS)
+    if raw is None:
+        return [("H17", title, WARN, f"{SET_HOLIDAYS_TS} not found in stockdesk @ {git.rev} - not compared")]
+    parsed = parse_ts_holidays(raw.decode("utf-8", errors="replace"))
+    if parsed is None:
+        return [("H17", title, WARN, f"{SET_HOLIDAYS_TS}: HOLIDAYS / SPECIAL not found (format changed?) - not compared")]
+    ts_holidays, ts_special = parsed
+    py_all = {d for days in py_holidays.values() for d in days} | set(py_special)
+    ts_all = {d for days in ts_holidays.values() for d in days} | ts_special
+    missing = sorted(py_all - ts_all)   # มีใน .py แต่ .ts ไม่มี
+    extra = sorted(ts_all - py_all)     # มีใน .ts แต่ .py ไม่มี
+    years_py, years_ts = sorted(py_holidays), sorted(ts_holidays)
+    problems = []
+    if missing:
+        problems.append("missing in .ts: " + ", ".join(d.isoformat() for d in missing))
+    if extra:
+        problems.append("extra in .ts: " + ", ".join(d.isoformat() for d in extra))
+    if years_py != years_ts:
+        problems.append(f"calendar years .py={years_py} .ts={years_ts}")
+    if problems:
+        return [("H17", title, WARN, " · ".join(problems) + " - fix both files to the SET calendar")]
+    return [("H17", title, True, f"same {len(py_all)} days · years {years_py}")]
+
+
 # ------------------------------------------------------------------ main
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -687,6 +743,7 @@ def main() -> int:
         results += check_h15(git, sec_due_date(datetime.now(BANGKOK_TZ)))
     results += check_h14(args.price_freshness_file, args.non_trading_day)
     results += check_h16(args.price_gaps_file, ref)
+    results += check_h17(git)
     if args.non_trading_day:
         results += check_h14_weekday_skip(args.today or datetime.now(BANGKOK_TZ).date())
 

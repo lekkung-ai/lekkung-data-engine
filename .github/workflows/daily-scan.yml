@@ -687,7 +687,8 @@ jobs:
       - name: Data health check
         # หลัง push data แล้วเสมอ (if: always() + อยู่ท้ายสุด) — อ่านไฟล์ที่ landed จริงบน
         # stockdesk (origin/main ของ stockdesk_repo) + SET_INDEX.csv / ไฟล์หุ้นใน data/history
-        # ตรวจ H1–H15 (ดู docstring ใน scripts/health_check.py) · print ตารางผลทุกข้อ
+        # ตรวจ H1–H17 (ดู docstring ใน scripts/health_check.py) · print ตารางผลทุกข้อ
+        # H17 เทียบวันหยุด SET กับ lib/setHolidays.ts ของ stockdesk_repo (checkout เต็มด้านบน · git show <rev>:path)
         # · exit 1 เมื่อมีข้อใดไม่ผ่าน → job แดง
         if: always()
         run: python scripts/health_check.py --run-start "$RUN_START" ${{ steps.run_pipeline.outputs.non_trading == 'true' && '--non-trading-day' || '' }}

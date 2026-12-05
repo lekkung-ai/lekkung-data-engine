@@ -214,8 +214,8 @@ def test_listed_holiday_and_weekend_do_not_warn():
 
 
 def test_year_without_calendar_still_warns_and_says_so():
-    msg = non_trading_warning(date(2027, 3, 3))
-    assert msg and "ยังไม่มีรายการวันหยุดปี 2027" in msg
+    msg = non_trading_warning(date(2028, 3, 3))                # พฤ. ปีที่ยังไม่มีรายการ
+    assert msg and "ยังไม่มีรายการวันหยุดปี 2028" in msg
 
 
 # ---- ขั้นดาวน์โหลด: ข้ามการดึงซ้ำเมื่อ Yahoo น่าจะล่ม (mock ทั้งหมด ไม่ต่อเครือข่าย) ----------------------------
