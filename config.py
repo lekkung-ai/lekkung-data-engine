@@ -104,6 +104,18 @@ PRICE_GAP_MIN_MISSING_DAYS = 1   # ขาดตั้งแต่กี่วั
 PRICE_GAP_FRESH_LAG_DAYS = 2     # แท่งล่าสุดช้ากว่า SET_INDEX ไม่เกินกี่วันทำการ = ยัง "สด" (เกินกว่านี้ไม่นับ — ตัวกรองไฟล์ค้างจัดการ)
 # วันที่หุ้น "ไม่มีแถว" ≥ สัดส่วนนี้ของหุ้นที่สด = ข้อมูลหายทั้งตลาด ไม่ใช่รูของหุ้นรายตัว → ไม่นับต่อตัว แต่รายงานแยก
 PRICE_GAP_MARKET_WIDE_SHARE = 0.10
+# เติมจาก TradingView (SET:<TICKER>) — ใช้แหล่งเดียวทั้งไฟล์เสมอ (ห้ามต่อ TradingView เข้ากับ Yahoo)
+#   = รายชื่อบังคับ + ทุกตัวที่ TradingView มีการซื้อขายจริง (Volume > 0) ในวันที่ Yahoo ขาด
+PRICE_GAP_TV_FORCED = ["BANPU"]  # Yahoo หยุดที่ 2026-08-11 หลังกลับมาซื้อขาย 2026-08-05 (TV ครบ 85 วัน ถึง 12-04)
+# เพดานการดึง TradingView ต่อรอบ (บังคับ + หุ้นที่มีรู) · ปกติ 4–5 ตัว · เกินนี้ = น่าจะเป็นปัญหาระบบ → ไม่ดึงเลย + เตือน
+PRICE_GAP_TV_FETCH_CAP = 15
+# "dividends" = ปรับปันผลเหมือน Yahoo auto_adjust: PTT/CPALL/ADVANC/KBANK/SCC ราคาปิดต่างจาก Yahoo เฉลี่ย 0.000–0.043%
+# ("splits" ต่าง 3.9–10.8% ช่วงเก่า) · Volume ของ TradingView สูงกว่า Yahoo ~1–2% ทั้ง 2 แบบ
+PRICE_GAP_TV_ADJUSTMENT = "dividends"
+PRICE_GAP_TV_BARS = 800          # > 3 ปี แล้วตัดเหลือ 3 ปีเท่า Yahoo (period="3y")
+# ไฟล์ราคาไหนมาจาก TradingView (ไว้ใช้ตอน TradingView ล้มรอบถัดไป: ไฟล์เก่าที่มาจาก TV ใช้แทนได้ ≤ 5 วันทำการ)
+# อยู่ใน HISTORY_DIR เพราะ CI เก็บโฟลเดอร์นี้ข้ามรอบด้วย actions/cache (ไม่ใช่ .csv → ไม่ถูกอ่านเป็นไฟล์หุ้น)
+PRICE_SOURCES_FILE = HISTORY_DIR / "_price_sources.json"
 
 BASE_WINDOW = 150
 MAX_BASE_WIDTH = 45.0

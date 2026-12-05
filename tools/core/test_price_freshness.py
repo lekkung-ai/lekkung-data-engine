@@ -272,6 +272,8 @@ def _env(tmp_path, monkeypatch, tickers, failing):
                       ("MISSING_DATA_FILE", "missing.json"), ("PRICE_GAPS_FILE", "price_gaps.json")]:
         monkeypatch.setattr(dl, name, tmp_path / rel)
     monkeypatch.setattr(dl, "HISTORY_DIR", hist)
+    monkeypatch.setattr(dl, "PRICE_SOURCES_FILE", hist / "_price_sources.json")
+    monkeypatch.setattr(dl, "fetch_tv_stock", lambda t: (_ for _ in ()).throw(RuntimeError("no network")))
     fresh_file = tmp_path / "meta" / "price_freshness.json"
     monkeypatch.setattr(dl, "PRICE_FRESHNESS_FILE", fresh_file)
     return fresh_file, retried

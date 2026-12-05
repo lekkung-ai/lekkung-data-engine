@@ -18,7 +18,13 @@ price_freshness.py — สรุป "ราคาหุ้นรอบนี้�
     "dropped_count": 7,  "dropped_tickers": [...],  # ถูกตัด (ไม่มีข้อมูลที่ใช้ได้ — ตัดประจำ 5–7 ตัว)
     "bulk_failed_count": 7,               # ดึงเป็นล็อตไม่ได้กี่ตัว (ก่อนดึงซ้ำทีละตัว)
     "retry_skipped": false,
-    "yahoo_outage_suspected": false       # bulk_failed_count > config.PRICE_OUTAGE_BULK_FAILURES
+    "yahoo_outage_suspected": false,      # bulk_failed_count > config.PRICE_OUTAGE_BULK_FAILURES
+    # แหล่งราคารายตัว (price_gaps.py · เพิ่ม 2026-12): ไม่อยู่ใน price_sources = Yahoo
+    "price_source_default": "yahoo",
+    "price_sources": {"BANPU": "tradingview"},   # tradingview / tradingview_stale_file / yahoo_gappy / none
+    "tv_refilled_count": 1, "tv_refilled_tickers": ["BANPU"],
+    "price_gap_refill_failed": [],               # ควรเติมจาก TradingView แต่ไม่สำเร็จ (H16 เตือน)
+    "price_gap_over_cap": false                  # ต้องดึง TradingView เกิน cap (H16 เตือน)
   }
 
 เกณฑ์ (สัดส่วนของ universe_size · เฉพาะ "ใช้ราคาเก่าแทน" — ตัวที่ถูกตัดไม่นับ เพราะไม่ได้ขึ้นเว็บอยู่แล้ว)
@@ -55,9 +61,14 @@ def build_payload(
     outage_suspected: bool,
     retry_skipped: bool,
     now: Optional[datetime] = None,
+    price_sources: Optional[Dict[str, str]] = None,
+    gap_refill_failed: Optional[List[str]] = None,
+    gap_over_cap: bool = False,
 ) -> Dict[str, Any]:
     now = now or datetime.now(BANGKOK_TZ)
     fb, dr = sorted(set(fallback_tickers)), sorted(set(dropped_tickers))
+    src = dict(sorted((price_sources or {}).items()))
+    tv = [t for t, s in src.items() if s == "tradingview"]
     return {
         "generated_at": now.isoformat(timespec="seconds"),
         "reference_date": reference_date,
@@ -71,6 +82,13 @@ def build_payload(
         "bulk_failed_count": int(bulk_failed_count),
         "retry_skipped": bool(retry_skipped),
         "yahoo_outage_suspected": bool(outage_suspected),
+        # เพิ่ม 2026-12 (tools/core/price_gaps.py): แหล่งราคารายตัว — ตัวที่ไม่อยู่ใน price_sources = price_source_default
+        "price_source_default": "yahoo",
+        "price_sources": src,
+        "tv_refilled_count": len(tv),
+        "tv_refilled_tickers": tv,
+        "price_gap_refill_failed": sorted(set(gap_refill_failed or [])),
+        "price_gap_over_cap": bool(gap_over_cap),
     }
 
 
