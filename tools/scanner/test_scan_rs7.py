@@ -138,6 +138,48 @@ def test_phase_b_needs_index_away_from_high():
     assert f["phase"].iloc[-1] == "A"                                # 27 พ.ย. 2026
 
 
+def test_phase_note_wait_ftd_is_label_only_and_matches_gap_rule():
+    s, f = _real_phase()
+    cfg = RS7_CONFIG
+    note = f["phase_note"]
+    assert set(note.dropna().unique()) == {"WAIT_FTD"}
+    assert (f.loc[note.notna(), "phase"] == "-").all()                 # ป้ายติดเฉพาะวันที่ไม่อยู่ช่วงไหน
+    w = f[note == "WAIT_FTD"]
+    assert (w["corr_recent"]).all()
+    assert (w["idx_dd"] <= -cfg["b_max_near_high"]).all()             # ยังห่าง high
+    assert (w["rally"] > cfg["near_low"]).all()                       # หลุดเงื่อนไข A
+    assert (w["bsl"] <= cfg["phase_b_bsl"][1]).all()
+    ftd_ok = (w["bars_since_ftd"] <= cfg["phase_b_ftd_within"]) & (w["bars_since_ftd"] < w["bsl"])
+    assert not ftd_ok.any()                                           # ยังไม่มี FTD ที่เข้าเงื่อนไข B
+    # รอบ ก.ค. 2025: 1–16 ก.ค. รอ FTD → 17 ก.ค. FTD → B · ช่วง A/B/C ไม่มีป้าย
+    assert f.loc["2025-07-01", "phase_note"] == "WAIT_FTD" and f.loc["2025-07-16", "phase_note"] == "WAIT_FTD"
+    assert f.loc["2025-07-17", "phase"] == "B" and f.loc["2025-07-17", "phase_note"] is None
+    assert f.loc["2025-02-28", "phase_note"] is None and f.loc["2026-05-06", "phase_note"] is None
+
+
+def test_phase_note_other_dash_cases_have_no_label():
+    _, f = _real_phase()
+    cfg = RS7_CONFIG
+    dash = f["phase"] == "-"
+    no_corr = dash & ~f["corr_recent"]
+    near_high = dash & f["corr_recent"] & (f["idx_dd"] > -cfg["b_max_near_high"])
+    late = dash & f["corr_recent"] & (f["bsl"] > cfg["phase_b_bsl"][1])
+    for m in (no_corr, near_high, late):
+        assert f.loc[m, "phase_note"].isna().all()
+    assert int(no_corr.sum()) > 0 and int(late.sum()) > 0
+
+
+def test_phase_summary_note_fields():
+    s, f = _real_phase()
+    p = R.phase_summary(s, f)
+    assert p["today"] == "A" and p["note"] is None and p["note_since"] is None
+    s2, f2 = _real_phase("2025-07-10")
+    p2 = R.phase_summary(s2, f2)
+    assert p2["today"] == "neutral" and p2["note"] == "WAIT_FTD" and p2["note_since"] == "2025-07-01"
+    # ฟิลด์เดิมทุกตัวยังอยู่ · ฟิลด์ใหม่เพิ่มท้ายเท่านั้น
+    assert list(p2)[-2:] == ["note", "note_since"]
+
+
 # ───────────────────────────────────────────── 1 Predictive
 def _pred_setup():
     c = tight_base()

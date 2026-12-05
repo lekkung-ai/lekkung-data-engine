@@ -145,6 +145,13 @@ def index_features(set_df: pd.DataFrame, cfg: dict = RS7_CONFIG) -> pd.DataFrame
                & ((f["rally"] >= cfg["phase_c_rally"]) | (f["bsl"] > cfg["phase_c_bsl_gt"])))
     # ลำดับตามสเปก A > B > C · B ต้องยังห่าง high (b_max_near_high) → ดัชนีกลับไปที่ high แล้วไม่ค้างเป็น B
     f["phase"] = np.where(phase_a, "A", np.where(phase_b, "B", np.where(phase_c, "C", "-")))
+    # ป้ายของช่องว่างระหว่าง A กับ B (ป้ายอย่างเดียว · ไม่เปลี่ยน phase): ไม่เข้า A/B/C · อยู่ในรอบปรับฐาน
+    # · ยังห่าง high เกิน b_max_near_high · เหนือ low เกิน near_low (หลุดเงื่อนไข A) · ยังไม่มี FTD ที่เข้าเงื่อนไข B
+    # · low ยังไม่เกินกรอบ phase_b_bsl[1] (B ยังเกิดได้ถ้ามี FTD) → "WAIT_FTD" · อื่น ๆ = None
+    ftd_ok = (f["bars_since_ftd"] <= cfg["phase_b_ftd_within"]) & (f["bars_since_ftd"] < f["bsl"])
+    wait_ftd = ((f["phase"] == "-") & f["corr_recent"] & (f["idx_dd"] <= -cfg["b_max_near_high"])
+                & (f["rally"] > cfg["near_low"]) & ~ftd_ok & (f["bsl"] <= b1))
+    f["phase_note"] = np.where(wait_ftd, "WAIT_FTD", None)
     f["idx_weak"] = (c < sma50) & (c.pct_change(63) <= cfg["sore_idx_ret63"])
     return f
 
@@ -159,6 +166,11 @@ def phase_summary(set_df: pd.DataFrame, f: pd.DataFrame, cfg: dict = RS7_CONFIG)
     k = len(ph) - 1
     while k > 0 and ph[k - 1] == ph[-1]:
         k -= 1
+    notes = f["phase_note"].to_numpy() if "phase_note" in f else np.full(len(f), None)
+    note = notes[-1] if isinstance(notes[-1], str) else None
+    kn = len(notes) - 1
+    while note and kn > 0 and notes[kn - 1] == note:
+        kn -= 1
     ftd_idx = np.where(f["ftd"].to_numpy())[0]
     last_ftd = None
     if len(ftd_idx):
@@ -179,6 +191,9 @@ def phase_summary(set_df: pd.DataFrame, f: pd.DataFrame, cfg: dict = RS7_CONFIG)
         "idx_above_sma50": bool(row["idx"] > row["idx_sma50"]),
         "rally_day_today": int(row["rally_day"]),
         "last_ftd": last_ftd,
+        # ป้ายเสริมของวันนี้ (ไม่เปลี่ยน today): "WAIT_FTD" = ช่องว่างระหว่าง A กับ B · None = ไม่มีป้าย
+        "note": note,
+        "note_since": _d(f.index[kn]) if note else None,
     }
 
 
@@ -500,6 +515,7 @@ def build(history_dir: Path, set_index_file: Path, rs_file: Path, stages_file: P
             hall = h123 | hit[4] | hit[5] | hit[6] | hit[7]
             out["series"].append({
                 "date": _d(d), "set_close": _r(set_df.loc[d, "Close"], 2), "phase": f.loc[d, "phase"],
+                "phase_note": f.loc[d, "phase_note"] if isinstance(f.loc[d, "phase_note"], str) else None,
                 "n1": int(hit[1].sum()), "n2": int(hit[2].sum()), "n3": int(hit[3].sum()),
                 "n_sectors_123": int(sec[h123[h123].index].nunique()), "n_all": int(hall.sum())})
     except Exception as e:  # noqa: BLE001
