@@ -54,6 +54,11 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
       (sec_due_date) เกิน SEC_MAX_TRADING_DAYS วันทำการ (นับด้วย tools/core/set_holidays.py)
       → WARN พร้อมวันล่าสุดที่ดึงสำเร็จ (ไม่มีไฟล์ = ดึงไม่สำเร็จ · rows: [] + fetched_ok = ดึงได้แต่ไม่มีรายการ)
       (2026-11-11..12-03 ก.ล.ต. ตอบ 403 ทุกรอบ แต่ job เขียว 17 วันทำการ — tools/core/sec_freshness.py)
+  H16 (WARN) รูกลางไฟล์ราคาหุ้นรายตัว (data/results/price_gaps.json จาก 2_download_history · tools/core/price_gaps.py):
+      หุ้นที่ Yahoo ขาดวันที่ TradingView มีการซื้อขายจริง (yahoo_missing) หรืออยู่ในรายชื่อบังคับ แต่เติมจาก
+      TradingView ไม่สำเร็จ · หุ้นที่ยังไม่ได้เช็ค TradingView (unchecked) · จำนวนที่ต้องดึงเกิน cap (over_cap = น่าจะเป็น
+      ปัญหาระบบ ไม่ดึงทีละตัว) · วันข้อมูลหายทั้งตลาด (ไม่มีแถว) ภายใน MISSING_DATA_RECENT_BUSINESS_DAYS วันทำการ
+      → WARN พร้อมรายชื่อ · no_trading (TradingView ก็ไม่มีแท่ง = ไม่ได้ซื้อขาย) ไม่เตือน · ไม่มีไฟล์ = WARN
 
 วันที่ตลาดไม่เปิด (--non-trading-day = run_all.py ข้ามทั้งรอบ "NON_TRADING_DAY"): ไม่มีอะไรถูก
 copy / push ในรอบนั้น → ข้อที่เทียบกับ "run นี้" (H3 generated_at ของ run นี้, H4 combined.json เทียบ
@@ -88,7 +93,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
 from config import HISTORY_DIR, PRICE_FRESHNESS_FILE, RESULTS_DIR  # noqa: E402
-from tools.core import price_freshness  # noqa: E402
+from tools.core import price_freshness, price_gaps  # noqa: E402
 from tools.core.set_holidays import non_trading_warning  # noqa: E402
 from tools.core.sec_freshness import SEC_MAX_TRADING_DAYS, has_real_rows, sec_due_date, sec_status  # noqa: E402
 from tools.core.growth_period import (annual_is_fresh, fy_end_month, quarter_is_fresh, short_fy,  # noqa: E402
@@ -130,6 +135,8 @@ MACRO_ALLOWLIST: Dict[str, str] = {}
 # H11 — วันข้อมูลหาย (2_download_history.write_missing_data_days)
 MISSING_DATA_JSON = RESULTS_DIR / "missing_data_days.json"
 MISSING_DATA_RECENT_BUSINESS_DAYS = 20
+# H16 — รูกลางไฟล์ราคาหุ้นรายตัว (2_download_history.scan_price_gaps)
+PRICE_GAPS_JSON = RESULTS_DIR / "price_gaps.json"
 # H12 — วัน Big Lot ที่หน้า /top-movers/biglot ใช้ (public/data/history/<วัน>/biglot.json + index.json)
 HISTORY_INDEX = "public/data/history/index.json"
 BIGLOT_FILE_RE = re.compile(r"^public/data/history/(\d{4}-\d{2}-\d{2})/biglot\.json$")
@@ -560,6 +567,38 @@ def check_h14(path: Path, non_trading_day: bool = False) -> List[Result]:
              message)]
 
 
+def check_h16(path: Path, ref: Optional[date]) -> List[Result]:
+    title = "no per-stock price gap left unfilled (Yahoo missing -> TradingView)"
+    d = price_gaps.read_json(path)
+    if d is None:
+        return [("H16", title, WARN, f"{path.name} not found / not readable - 2_download_history did not write it")]
+    if d.get("error"):
+        return [("H16", title, WARN, f"gap scan failed this run: {d['error']}")]
+    items = [x for x in d.get("items") or [] if isinstance(x, dict)]
+    failed = [f"{x.get('ticker')} ({x.get('type')}, {x.get('missing_days')}d, source={x.get('source_used')})"
+              for x in items if x.get("refill") == "failed"]
+    unchecked = [f"{x.get('ticker')} ({x.get('missing_days')}d)" for x in items
+                 if x.get("type") == price_gaps.UNCHECKED and x.get("refill") != "failed"]
+    wide = []
+    for x in d.get("market_wide_missing_days") or []:
+        try:
+            day = date.fromisoformat(str(x.get("date"))[:10])
+        except (ValueError, AttributeError):
+            continue
+        if ref is None or 0 <= busdays(day, ref) <= MISSING_DATA_RECENT_BUSINESS_DAYS:
+            wide.append(f"{day} ({x.get('absent')}/{x.get('rows')})")
+    refilled = [x.get("ticker") for x in items if str(x.get("source_used", "")).startswith("tradingview")]
+    no_trading = [x.get("ticker") for x in items if x.get("type") == price_gaps.NO_TRADING]
+    problems = bool(failed or unchecked or wide or d.get("over_cap"))
+    over = (f"OVER CAP: {d.get('gap_count')} gap stocks > cap {d.get('tv_fetch_cap')} - looks systemic, nothing fetched · "
+            if d.get("over_cap") else "")
+    return [("H16", title, WARN if problems else True,
+             f"{over}refill failed={failed or 'none'} · unchecked={unchecked or 'none'} · "
+             f"market-wide missing days (recent)={wide or 'none'} · from TradingView={refilled or 'none'} · "
+             f"no trading (TV also empty)={no_trading or 'none'} · checked={d.get('checked_count')} "
+             f"window={d.get('window_days')}d · not fresh (not checked)={d.get('stale_count')}")]
+
+
 def check_h14_weekday_skip(today: date) -> List[Result]:
     """NON_TRADING_DAY ในวันจันทร์–ศุกร์ที่ไม่ใช่วันหยุด SET ตามรายการ → WARN (อาจเป็นแหล่งข้อมูลล่ม)"""
     msg = non_trading_warning(today)
@@ -584,6 +623,8 @@ def main() -> int:
                     help="missing_data_days.json written by 2_download_history this run (H11)")
     ap.add_argument("--price-freshness-file", type=Path, default=PRICE_FRESHNESS_FILE,
                     help="price_freshness.json written by 2_download_history this run (H14)")
+    ap.add_argument("--price-gaps-file", type=Path, default=PRICE_GAPS_JSON,
+                    help="price_gaps.json written by 2_download_history this run (H16)")
     ap.add_argument("--today", type=date.fromisoformat, default=None,
                     help="วันที่รันตามเวลา Bangkok (default: วันนี้) — ใช้กับการเตือน NON_TRADING_DAY วันธรรมดาที่ไม่ใช่วันหยุด")
     ap.add_argument("--non-trading-day", action="store_true",
@@ -635,6 +676,7 @@ def main() -> int:
         results += check_h13(git, ref)
         results += check_h15(git, sec_due_date(datetime.now(BANGKOK_TZ)))
     results += check_h14(args.price_freshness_file, args.non_trading_day)
+    results += check_h16(args.price_gaps_file, ref)
     if args.non_trading_day:
         results += check_h14_weekday_skip(args.today or datetime.now(BANGKOK_TZ).date())
 

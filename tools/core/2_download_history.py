@@ -25,6 +25,7 @@ try:
     from tools.core.settrade_helper import get_authenticated_session, fetch_settrade_fundamentals
     from tools.core.set_index_source import update_set_index_csv, update_set_index_volume
     from tools.core.price_freshness import build_payload, write_payload
+    from tools.core import price_gaps
     from tools.core.trading_calendar import (MISSING_DATA_SHARE, SET_INDEX_FILE, drop_copy_rows, drop_dates,
                                              holiday_dates, index_dates, last_csv_date, missing_data_days)
 except ImportError:
@@ -33,6 +34,7 @@ except ImportError:
     from settrade_helper import get_authenticated_session, fetch_settrade_fundamentals
     from set_index_source import update_set_index_csv, update_set_index_volume
     from price_freshness import build_payload, write_payload
+    import price_gaps
     from trading_calendar import (MISSING_DATA_SHARE, SET_INDEX_FILE, drop_copy_rows, drop_dates,
                                   holiday_dates, index_dates, last_csv_date, missing_data_days)
 
@@ -43,7 +45,9 @@ warnings.filterwarnings("ignore")
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from config import (CHUNK_SIZE, DAILY_FILE, FULL_HISTORY_MIN_ROWS, FUND_WORKERS, HISTORY_DIR, RESULTS_DIR,
                     PRICE_FALLBACK_MAX_STALE_BUSINESS_DAYS, PRICE_FRESHNESS_FILE,
-                    PRICE_FALLBACK_WARN_PCT, PRICE_OUTAGE_BULK_FAILURES, SET_INDEX_FETCH_PERIOD,
+                    PRICE_FALLBACK_WARN_PCT, PRICE_OUTAGE_BULK_FAILURES, PRICE_GAP_FRESH_LAG_DAYS,
+                    PRICE_GAP_MARKET_WIDE_SHARE, PRICE_GAP_MIN_MISSING_DAYS, PRICE_GAP_WINDOW_DAYS,
+                    SET_INDEX_FETCH_PERIOD,
                     SET_INDEX_YF_SYMBOL, SHORT_HISTORY_FILE, SHORT_HISTORY_MIN_ROWS,
                     SYMBOLS_FILE)
 from tools.scanner.utils import load_symbol_sources  # noqa: E402
@@ -492,6 +496,45 @@ def load_stale_fallback(ticker: str, today: date) -> Optional[Dict[str, Any]]:
     return row
 
 
+PRICE_GAPS_FILE = RESULTS_DIR / "price_gaps.json"
+
+
+def price_gap_settings() -> Dict[str, Any]:
+    return {
+        "window_days": PRICE_GAP_WINDOW_DAYS,
+        "min_missing_days": PRICE_GAP_MIN_MISSING_DAYS,
+        "fresh_lag_days": PRICE_GAP_FRESH_LAG_DAYS,
+        "market_wide_share": PRICE_GAP_MARKET_WIDE_SHARE,
+    }
+
+
+def scan_price_gaps(fresh: Dict[str, pd.DataFrame]) -> price_gaps.GapScan:
+    """ตรวจรูของหุ้นที่โหลดสดรอบนี้เทียบวันที่ของ SET_INDEX.csv แล้วเขียน PRICE_GAPS_FILE (ว่างก็เขียน)
+    · พังเมื่อไร ห้ามล้ม pipeline — เขียนไฟล์ที่บอกว่าตรวจไม่ได้แทน (H16 เตือน)"""
+    index_csv = HISTORY_DIR / SET_INDEX_FILE
+    try:
+        scan = price_gaps.detect_gaps(
+            fresh, index_dates(index_csv), window=PRICE_GAP_WINDOW_DAYS, min_missing=PRICE_GAP_MIN_MISSING_DAYS,
+            fresh_lag=PRICE_GAP_FRESH_LAG_DAYS, wide_share=PRICE_GAP_MARKET_WIDE_SHARE)
+        items = [price_gaps.gap_item(t, m, type_=price_gaps.UNCHECKED) for t, m in scan.gaps.items()]
+        payload = price_gaps.build_payload(scan, items, settings=price_gap_settings(),
+                                           reference_date=last_csv_date(index_csv))
+    except Exception as e:  # noqa: BLE001
+        print(f"  ❌ ERROR [Price gaps] ตรวจไม่สำเร็จ: {type(e).__name__}: {e}")
+        scan = price_gaps.GapScan()
+        payload = {"generated_at": datetime.now(price_gaps.BANGKOK_TZ).isoformat(timespec="seconds"),
+                   "error": f"{type(e).__name__}: {e}", "items": []}
+    price_gaps.write_json(PRICE_GAPS_FILE, payload)
+    if not scan.window:
+        print("   ⚠️ [Price gaps] ไม่มีวันที่ของ SET_INDEX.csv — ไม่ได้ตรวจรู")
+    elif scan.gaps or scan.market_wide:
+        print(f"\n🕳️ [Price gaps] หุ้นที่ราคามีรู {len(scan.gaps)} ตัว (ตรวจ {scan.checked} ตัว · "
+              f"{len(scan.window)} วันทำการล่าสุด): "
+              + ", ".join(f"{t}({len(m)})" for t, m in sorted(scan.gaps.items()))
+              + (f" · วันข้อมูลหายทั้งตลาด: {', '.join(map(str, sorted(scan.market_wide)))}" if scan.market_wide else ""))
+    return scan
+
+
 def download_set_index() -> None:
     """อัปเดตราคา SET_INDEX.csv (สำหรับ breadth) — TradingView หลัก, Yahoo ต่อท้ายแท่งล่าสุดเป็นตัวสำรอง
     ไม่เข้า daily_snapshot — เป็น index ไม่ใช่หุ้น downstream scanner ไม่ควรเห็น
@@ -589,6 +632,10 @@ def download_history_and_build_snapshot() -> None:
                 fresh[ticker] = retry_df
             else:
                 still_failed.append(ticker)
+
+    # 🕳️ [Price gaps] หุ้นรายตัวที่ Yahoo มีรูกลางไฟล์ทั้งที่แท่งล่าสุดสด (tools/core/price_gaps.py) → price_gaps.json
+    # ทำก่อนตัวกรอง IPO: ไฟล์ที่เปลี่ยนแหล่งต้องผ่านเกณฑ์ประวัติสั้นเหมือนไฟล์อื่น
+    scan_price_gaps(fresh)
 
     # 🆕 [IPO] ไฟล์ของหุ้นประวัติสั้นถูกเก็บ (stage "IPO" บนเว็บ) แต่ RS / scanner ต้องเห็น universe
     # เท่าเดิม = หุ้นที่ผ่านเกณฑ์เดิม (FULL_HISTORY_MIN_ROWS แถวดิบ) · รายชื่อนี้ iter_stock_files ใช้กรอง

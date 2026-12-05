@@ -269,7 +269,7 @@ def _env(tmp_path, monkeypatch, tickers, failing):
     monkeypatch.setattr(dl, "get_authenticated_session", lambda: (_ for _ in ()).throw(RuntimeError("no network")))
     monkeypatch.setattr("requests.post", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no network")))
     for name, rel in [("SYMBOLS_FILE", syms.name), ("DAILY_FILE", "daily.csv"), ("SHORT_HISTORY_FILE", "short.json"),
-                      ("MISSING_DATA_FILE", "missing.json")]:
+                      ("MISSING_DATA_FILE", "missing.json"), ("PRICE_GAPS_FILE", "price_gaps.json")]:
         monkeypatch.setattr(dl, name, tmp_path / rel)
     monkeypatch.setattr(dl, "HISTORY_DIR", hist)
     fresh_file = tmp_path / "meta" / "price_freshness.json"

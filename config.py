@@ -95,6 +95,16 @@ PRICE_FALLBACK_WARN_PCT = 0.10  # fallback rate above this fraction of the unive
 # พัก 4 วินาที = 1 ชม.+) แล้วบันทึก yahoo_outage_suspected ใน PRICE_FRESHNESS_FILE · ปกติพลาด 5–7 ตัว/รอบ (ตัดประจำ)
 PRICE_OUTAGE_BULK_FAILURES = 50
 
+# 🕳️ PRICE GAPS (tools/core/price_gaps.py · 2_download_history.py) — หุ้นรายตัวที่ราคา Yahoo มีรูกลางไฟล์
+# ทั้งที่แท่งล่าสุดยังสด (เช่น BANPU 2026-08 ~ 12) · เทียบวันที่ของหุ้นกับวันที่ของ SET_INDEX.csv
+# ข้อมูลจริง 2026-12-04 (880 ตัว): 60 วันล่าสุดมีหุ้นขาด ≥ 1 วันแค่ 4 ตัว (ISSARA 5, L&E 4, M-PAT 1, MNIT2 1)
+# 120 วันก็ยังเป็น 4 ตัวเดิม · 250 วันมี 194 ตัวเพราะวันข้อมูลหายทั้งตลาด 2026-05-26 (190 ตัว — ไม่นับ ดูด้านล่าง)
+PRICE_GAP_WINDOW_DAYS = 60       # ดูย้อนหลังกี่วันทำการของ SET_INDEX
+PRICE_GAP_MIN_MISSING_DAYS = 1   # ขาดตั้งแต่กี่วันถึงนับเป็นรู (ทุกวันที่ขาด → ไปเช็ค TradingView ว่าซื้อขายจริงไหม)
+PRICE_GAP_FRESH_LAG_DAYS = 2     # แท่งล่าสุดช้ากว่า SET_INDEX ไม่เกินกี่วันทำการ = ยัง "สด" (เกินกว่านี้ไม่นับ — ตัวกรองไฟล์ค้างจัดการ)
+# วันที่หุ้น "ไม่มีแถว" ≥ สัดส่วนนี้ของหุ้นที่สด = ข้อมูลหายทั้งตลาด ไม่ใช่รูของหุ้นรายตัว → ไม่นับต่อตัว แต่รายงานแยก
+PRICE_GAP_MARKET_WIDE_SHARE = 0.10
+
 BASE_WINDOW = 150
 MAX_BASE_WIDTH = 45.0
 FLAT_SLOPE_RANGE = 2.5
