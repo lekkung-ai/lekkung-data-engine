@@ -46,6 +46,9 @@ PHASE_LABEL = {"A": "A ก่อนจุดต่ำ", "B": "B หลัง FTD
 # ชุดเดียวกับ stockdesk lib/rcNames.ts PHASE_NOTE_INFO · รหัสที่ไม่รู้จัก → ใช้ป้าย neutral แบบเดิม
 PHASE_NOTE_LABEL = {"WAIT_FTD": "รอ FTD"}
 PHASE_NOTE_READ = {"WAIT_FTD": "เด้งจากจุดต่ำแล้วแต่ยังไม่มี FTD"}
+# สถิติของวันที่มีป้ายนับเฉพาะจุดซื้อที่วันเข้ามีป้ายเดียวกัน (ไม่ยืมกลุ่ม neutral)
+PHASE_NOTE_LABEL_AT = {"WAIT_FTD": "ตอนรอ FTD "}
+PHASE_NOTE_NO_HISTORY = {"WAIT_FTD": "ยังไม่มีจุดซื้อในอดีตที่เกิดตอนรอ FTD"}
 PHASE_READ = {"A": "ซื้อตอนตลาดยังลง ไม้เล็กเท่านั้น", "B": "ช่วง FTD มีทั้งรอบจริงและรอบหลอก",
               "C": "ช่วงที่ควรได้เปรียบที่สุด", "neutral": "นอกรอบปรับฐาน"}
 # ป้าย regime ภาษาไทย (ค่าใน JSON ไม่เปลี่ยน) — ที่เดียวในฝั่ง data_engine · ชุดเดียวกับ stockdesk lib/rcNames.ts REGIME_TH

@@ -109,7 +109,8 @@ def _rs7_verdict(g1: str, g2: str) -> str:
             "na": "ชนะ SET ในภาพรวม (ยังแยกช่วงตลาดไม่ได้)"}.get(g2, "ชนะ SET และผลไม่ต่างกันมากตามช่วงตลาด")
 
 
-def build_rs7_summary(rs7: dict, today_phase: str | None, today_note: str | None = None) -> dict | None:
+def build_rs7_summary(rs7: dict, today_phase: str | None, today_note: str | None = None,
+                      wait_ftd_group: dict | None = None) -> dict | None:
     buy, watch = rs7.get("buy") or {}, rs7.get("watch") or {}
     if not buy:
         return None
@@ -127,12 +128,15 @@ def build_rs7_summary(rs7: dict, today_phase: str | None, today_note: str | None
     if today_phase:
         gd = (_g_by(ph, "phase", today_phase) or {}).get("d20") or {}
         note = today_note if today_phase == "neutral" and today_note in C.PHASE_NOTE_LABEL else None
-        if note:   # ป้ายอย่างเดียว: สถิติยังมาจากกลุ่ม neutral เดิม
+        if note:   # ป้ายอย่างเดียว: ไม่ยืมสถิติกลุ่ม neutral — ใช้เฉพาะจุดซื้อที่วันเข้าเป็นวันรอ FTD จริง (wait_ftd_group)
             now = f"วันนี้ดัชนี{C.PHASE_NOTE_LABEL[note]} — {C.PHASE_NOTE_READ[note]}"
+            gd = (wait_ftd_group or {}).get("d20") or {}
+            if wait_ftd_group is not None and not wait_ftd_group.get("n_events"):
+                now += f" · {C.PHASE_NOTE_NO_HISTORY[note]}"
         else:
             now = f"วันนี้ดัชนีอยู่ช่วง {C.PHASE_LABEL.get(today_phase, today_phase)} — {C.PHASE_READ.get(today_phase, '')}"
         if gd.get("win_pct") is not None:
-            now += f" · ที่ผ่านมา{'กลุ่มไม่อยู่ช่วงไหน (รวมวันรอ FTD) ' if note else 'ช่วงนี้'}ซื้อแล้วชนะ {_p0(gd['win_pct'])} ({gd['n']} ครั้ง{_small(gd.get('small_sample'))})"
+            now += f" · ที่ผ่านมา{C.PHASE_NOTE_LABEL_AT[note] if note else 'ช่วงนี้'}ซื้อแล้วชนะ {_p0(gd['win_pct'])} ({gd['n']} ครั้ง{_small(gd.get('small_sample'))})"
             if gd.get("avg") is not None and gd["avg"] < 0:
                 now += f" เฉลี่ย {_n(gd['avg'], sign=True)} ระวัง"
     return {"verdict": _rs7_verdict(cards[0]["grade"], cards[1]["grade"]), "detail": detail, "now": now,

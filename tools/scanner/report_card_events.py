@@ -490,8 +490,11 @@ def build(history_dir: Path, set_index_file: Path, stockdesk: Path | None, today
             }
             out["rs7"]["buy"]["events"] = compact_events(buys, RS7_EVENT_FIELDS)
             today = _load(today_dir / "rs7.json") if today_dir is not None else None
+            # ป้ายของวันเข้า = series[].phase_note ของ rs7.json (ไม่คำนวณช่วงซ้ำ) · ใช้ในประโยคสรุปเท่านั้น ไม่เขียนลง JSON
+            notes = {r.get("date"): r.get("phase_note") for r in ((today or {}).get("series") or []) if isinstance(r, dict)}
+            wait_group = rs7_group([e for e in buys if e.get("phase") == "neutral" and notes.get(e.get("date")) == "WAIT_FTD"])
             out["rs7"]["summary"] = safe_summary(rc_summary.build_rs7_summary, out["rs7"], ((today or {}).get("phase") or {}).get("today"), warnings, "rs7",
-                                             ((today or {}).get("phase") or {}).get("note"))
+                                             ((today or {}).get("phase") or {}).get("note"), wait_group)
     except Exception as e:  # noqa: BLE001
         warnings.append(f"rs7: ({type(e).__name__}: {e})")
         out["rs7"] = {}

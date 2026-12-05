@@ -203,6 +203,35 @@ def test_build_end_to_end_live_today_and_backfill():
         assert json.load(open(d / "rc.json", encoding="utf-8"))["small_sample_n"] == RC.SMALL_SAMPLE
 
 
+def _build_wait_ftd(series_notes, buy_phase):
+    """วันนี้ = neutral + WAIT_FTD · จุดซื้อ 1 ครั้งที่ DATES[5] (phase = buy_phase) · series[].phase_note ตาม series_notes"""
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        hist, sd, today = d / "hist", d / "sd", d / "today"
+        for p in (hist, sd / "data" / "backfill", today):
+            p.mkdir(parents=True)
+        pd.DataFrame({"Open": 1000.0, "High": 1001.0, "Low": 999.0, "Close": np.linspace(1000, 1100, N), "Volume": 1e9},
+                     index=IDX).to_csv(hist / "SET_INDEX.csv")
+        frame(np.linspace(10, 14, N)).to_csv(hist / "AAA.csv")
+        bf = {"fields": RS7_FIELDS, "days": {DATES[5]: {"phase": buy_phase, "rows": [["AAA", [[3, "BREAKOUT"]], 10.0, 90, 10.0, None, None]]}}}
+        json.dump(bf, open(sd / "data" / "backfill" / "rs7_hits_backfill.json", "w"))
+        json.dump({"phase": {"today": "neutral", "note": "WAIT_FTD"},
+                   "series": [{"date": k, "phase": "-", "phase_note": v} for k, v in series_notes.items()]}, open(today / "rs7.json", "w"))
+        out = RC.build(hist, hist / "SET_INDEX.csv", sd, today, log=lambda *_: None)
+        return out["rs7"]
+
+
+def test_wait_ftd_summary_counts_only_buys_on_wait_ftd_days():
+    zero = _build_wait_ftd({DATES[5]: None}, "neutral")                  # วันเข้าเป็น neutral แบบอื่น
+    assert zero["summary"]["now"].endswith("ยังไม่มีจุดซื้อในอดีตที่เกิดตอนรอ FTD")
+    assert zero["buy"]["by_phase"][0]["phase"] == "neutral" and zero["buy"]["by_phase"][0]["n_events"] == 1   # การจัดกลุ่มเดิมไม่เปลี่ยน
+    one = _build_wait_ftd({DATES[5]: "WAIT_FTD"}, "neutral")             # วันเข้าเป็นวันรอ FTD จริง
+    assert "ที่ผ่านมาตอนรอ FTD" in one["summary"]["now"] and "ยังไม่มีจุดซื้อ" not in one["summary"]["now"]
+    assert one["buy"]["by_phase"] == zero["buy"]["by_phase"]            # ฟิลด์ JSON เท่ากับเมื่อไม่มีป้าย
+    none = _build_wait_ftd({}, "neutral")                                # series ไม่มีข้อมูลป้าย → นับ 0
+    assert none["summary"]["now"].endswith("ยังไม่มีจุดซื้อในอดีตที่เกิดตอนรอ FTD")
+
+
 if __name__ == "__main__":
     fns = [v for k, v in dict(globals()).items() if k.startswith("test_") and callable(v)]
     for fn in fns:

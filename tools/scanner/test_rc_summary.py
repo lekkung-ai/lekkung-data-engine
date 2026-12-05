@@ -78,17 +78,29 @@ def test_rs7_phase_labels_match_stockdesk():
     assert now.startswith("วันนี้ดัชนีอยู่ช่วง B หลัง FTD")
 
 
-def test_rs7_summary_wait_ftd_label_only():
-    rs7 = {"buy": {**buy(), "by_phase": buy()["by_phase"] + [{"phase": "neutral", "n_events": 9, "d20": d(9, 1.0, 70.0)}]}, "watch": watch()}
-    gap = S.build_rs7_summary(rs7, "neutral", "WAIT_FTD")["now"]
-    assert gap.startswith("วันนี้ดัชนีรอ FTD — เด้งจากจุดต่ำแล้วแต่ยังไม่มี FTD")
-    assert "ไม่อยู่ช่วงไหน (รวมวันรอ FTD)" in gap and "ชนะ 70%" in gap       # สถิติยังเป็นกลุ่ม neutral เดิม
+def test_rs7_summary_wait_ftd_uses_only_wait_ftd_buys():
+    neutral = {"phase": "neutral", "n_events": 9, "d20": d(9, 1.0, 70.0)}                 # กลุ่ม neutral รวมทุกแบบ (ห้ามยืม)
+    rs7 = {"buy": {**buy(), "by_phase": buy()["by_phase"] + [neutral]}, "watch": watch()}
+    zero = S.build_rs7_summary(rs7, "neutral", "WAIT_FTD", {"n_events": 0})["now"]
+    assert zero == "วันนี้ดัชนีรอ FTD — เด้งจากจุดต่ำแล้วแต่ยังไม่มี FTD · ยังไม่มีจุดซื้อในอดีตที่เกิดตอนรอ FTD"
+    assert "%" not in zero and "เฉลี่ย" not in zero
+    some = S.build_rs7_summary(rs7, "neutral", "WAIT_FTD", {"n_events": 6, "d20": d(6, -1.5, 33.3, small=True)})["now"]
+    assert some == ("วันนี้ดัชนีรอ FTD — เด้งจากจุดต่ำแล้วแต่ยังไม่มี FTD · ที่ผ่านมาตอนรอ FTD ซื้อแล้วชนะ 33% (6 ครั้ง ตัวอย่างน้อย) เฉลี่ย −1.5% ระวัง")
+    assert "70%" not in some
+    assert "70%" not in S.build_rs7_summary(rs7, "neutral", "WAIT_FTD")["now"]          # ไม่ส่งกลุ่ม → ไม่มีสถิติเลย
+
+
+def test_rs7_summary_wait_ftd_other_days_unchanged():
+    neutral = {"phase": "neutral", "n_events": 9, "d20": d(9, 1.0, 70.0)}
+    rs7 = {"buy": {**buy(), "by_phase": buy()["by_phase"] + [neutral]}, "watch": watch()}
     plain = S.build_rs7_summary(rs7, "neutral", None)["now"]                  # neutral แบบอื่น / ข้อมูลเก่าไม่มี note
-    assert plain.startswith("วันนี้ดัชนีอยู่ช่วง ไม่อยู่ช่วงไหน — นอกรอบปรับฐาน") and "รอ FTD" not in plain
-    assert S.build_rs7_summary(rs7, "neutral", "SOMETHING_NEW")["now"] == plain   # รหัสไม่รู้จัก → แบบเดิม
-    assert S.build_rs7_summary(rs7, "A", "WAIT_FTD")["now"] == S.build_rs7_summary(rs7, "A")["now"]   # note นับเฉพาะ neutral
+    assert plain.startswith("วันนี้ดัชนีอยู่ช่วง ไม่อยู่ช่วงไหน — นอกรอบปรับฐาน") and "ชนะ 70%" in plain and "รอ FTD" not in plain
+    assert S.build_rs7_summary(rs7, "neutral", "SOMETHING_NEW", {"n_events": 0})["now"] == plain   # รหัสไม่รู้จัก → แบบเดิม
+    a_old = S.build_rs7_summary(rs7, "A")["now"]
+    assert S.build_rs7_summary(rs7, "A", "WAIT_FTD", {"n_events": 0})["now"] == a_old              # note นับเฉพาะ neutral
+    assert "ชนะ 15%" in a_old
     # ผลอื่นของสรุป (verdict / cards / detail) ไม่เปลี่ยนตามป้าย
-    a, b = S.build_rs7_summary(rs7, "neutral", "WAIT_FTD"), S.build_rs7_summary(rs7, "neutral")
+    a, b = S.build_rs7_summary(rs7, "neutral", "WAIT_FTD", {"n_events": 0}), S.build_rs7_summary(rs7, "neutral")
     assert {k: a[k] for k in ("verdict", "detail", "cards")} == {k: b[k] for k in ("verdict", "detail", "cards")}
 
 
