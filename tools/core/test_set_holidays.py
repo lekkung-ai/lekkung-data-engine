@@ -185,3 +185,11 @@ def test_2026_around_khao_phansa():
     assert previous_trading_day(date(2026, 7, 30)) == date(2026, 7, 27)
     assert previous_trading_day(date(2026, 5, 14)) == date(2026, 5, 13)
     assert len(_HOLIDAYS[2026]) == 19  # 21 - พืชมงคล - เข้าพรรษา
+
+
+def test_2026_12_16_special_closure():
+    """ตลท. แจ้ง 20 พ.ย. 69: SET/mai/TFEX/LiVEx หยุดพิเศษ 16 ธ.ค. 69 (พระราชพิธีถวายพระเพลิงพระบรมศพ)"""
+    d = date(2026, 12, 16)
+    assert d in SPECIAL and is_trading_day(d) is False
+    assert holiday_gate(d)[0] is True
+    assert previous_trading_day(date(2026, 12, 17)) == date(2026, 12, 15)
