@@ -193,9 +193,9 @@ def test_holiday_list_2026():
         assert is_set_holiday(d), d
     for d in [date(2026, 10, 14), date(2026, 10, 22), date(2026, 10, 26), date(2026, 12, 5)]:
         assert not is_set_holiday(d), d
-    # ปฏิทิน SET ปี 2026 ในไฟล์ต้องมี 21 วันหยุดตามปฏิทิน + 1 วันพิเศษ
+    # ปฏิทิน SET ปี 2026 ในไฟล์ต้องมี 19 วันหยุด (21 - พืชมงคล - เข้าพรรษา: SET เปิด) + 1 วันพิเศษ
     from tools.core.set_holidays import SPECIAL, _HOLIDAYS
-    assert len(_HOLIDAYS[2026]) == 21 and len(SPECIAL) == 1
+    assert len(_HOLIDAYS[2026]) == 19 and len(SPECIAL) == 1
     assert all(d.weekday() < 5 for d in _HOLIDAYS[2026]), "วันหยุดชดเชยต้องตกวันทำการ"
 
 

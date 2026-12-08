@@ -166,3 +166,22 @@ def test_every_listed_year_is_weekdays_only():
     assert all(d.weekday() < 5 for d in SPECIAL)
     # ไม่มีวันซ้ำกันระหว่าง SPECIAL กับรายการปกติ
     assert not (set(SPECIAL) & {d for v in _HOLIDAYS.values() for d in v})
+
+
+# ---- 2026: วันหยุดราชการที่ SET เปิด (แก้ 2026-12-08) -------------------------------------------------
+
+@pytest.mark.parametrize("iso", ["2026-05-13", "2026-07-30"])
+def test_2026_government_only_holidays_are_trading_days(iso):
+    """พืชมงคล / เข้าพรรษา: หยุดแค่ราชการ SET เปิด (SET_INDEX มีแท่ง + ข่าวสรุปตลาดวันนั้น)"""
+    d = date.fromisoformat(iso)
+    assert d not in _HOLIDAYS[2026] and d not in SPECIAL
+    assert is_trading_day(d) is True
+    assert holiday_gate(d)[0] is False
+
+
+def test_2026_around_khao_phansa():
+    assert not is_trading_day(date(2026, 7, 28)) and not is_trading_day(date(2026, 7, 29))
+    assert previous_trading_day(date(2026, 7, 31)) == date(2026, 7, 30)
+    assert previous_trading_day(date(2026, 7, 30)) == date(2026, 7, 27)
+    assert previous_trading_day(date(2026, 5, 14)) == date(2026, 5, 13)
+    assert len(_HOLIDAYS[2026]) == 19  # 21 - พืชมงคล - เข้าพรรษา
