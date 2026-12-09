@@ -22,7 +22,7 @@ import numpy as np
 
 # data/results -> data_engine root (สำหรับ tools.scanner.utils.load_fund_tickers)
 sys.path.append(str(Path(__file__).resolve().parents[2]))
-from tools.scanner.utils import load_fund_tickers  # noqa: E402
+from tools.scanner.utils import STALE_MAX_CUT_PCT, load_fund_tickers, load_symbol_sources  # noqa: E402
 from config import HISTORY_DIR, IPO_STAGE, NEW_LISTING_DAYS  # noqa: E402
 
 # ปรับ path ตรงนี้ให้ตรงกับเครื่องจริง
@@ -342,6 +342,36 @@ def build_combined(individual: dict[str, list[dict]], growth_map: dict[str, dict
     combined.sort(key=lambda r: (-r["combo_score"], -(r["rs_score"] or 0)))
     return combined
 
+NOT_IN_UNIVERSE_REASON = "ไม่อยู่ใน active_symbols (ไม่มีใน TradingView และ sector_map) — เพิกถอน / เปลี่ยนชื่อ"
+
+
+def drop_not_in_universe(combined: list[dict], sources: dict[str, str] | None) -> tuple[list[dict], dict]:
+    """ตัดแถวของ ticker ที่ไม่อยู่ใน active_symbols (universe ของรอบนี้จาก 1_get_symbols.py) ออกจาก combined
+
+    ที่มา: ไฟล์ราคาของหุ้นที่เพิกถอน / เปลี่ยนชื่อ ยังค้างใน cache ของ data/history → scanner ยังอ่าน (ด่าน stale
+    20 วันทำการค่อยตัด · THCOM → GST ค้าง 4 สัปดาห์) · active_symbols = TradingView ∪ sector_map ∪ grace
+    จึงยังมีหุ้นที่พักซื้อขาย (F&D, S&J) / ไม่มีใน TradingView แต่อยู่ใน sector_map ครบ — ด่าน stale เดิมไม่แตะ
+
+    ไม่ตัดอะไรเลย (+ เตือน) เมื่อ: อ่าน active_symbols ไม่ได้ · ต้องตัดเกิน STALE_MAX_CUT_PCT ของ combined
+    (= ไฟล์ universe น่าจะเสีย ใช้เกณฑ์เดียวกับด่าน stale) · คืน (แถวที่เหลือ, บันทึกสำหรับ combined.json)"""
+    if sources is None:
+        print("  ⚠️ WARNING: อ่าน active_symbols ไม่ได้ — ไม่ตัด ticker ที่ไม่อยู่ใน universe ออกจาก combined.json รอบนี้")
+        return combined, {"status": "skipped_no_active_symbols", "count": 0, "tickers": []}
+    universe = {str(t).upper() for t in sources}
+    cut = sorted({r["ticker"] for r in combined if str(r["ticker"]).upper() not in universe})
+    if len(cut) > STALE_MAX_CUT_PCT * len(combined):
+        print(f"  ⚠️ WARNING: ticker ใน combined ที่ไม่อยู่ใน active_symbols มี {len(cut)}/{len(combined)} ตัว "
+              f"(> {STALE_MAX_CUT_PCT:.0%} — active_symbols น่าจะเสีย) — ไม่ตัดรอบนี้")
+        return combined, {"status": "skipped_too_many", "count": 0, "tickers": [],
+                          "not_in_universe": cut}
+    if cut:
+        print(f"  ✂️ combined.json: ตัด {len(cut)} ticker ที่ไม่อยู่ใน active_symbols (เพิกถอน / เปลี่ยนชื่อ): {', '.join(cut)}")
+    drop = set(cut)
+    kept = [r for r in combined if r["ticker"] not in drop]
+    return kept, {"status": "ok", "count": len(cut),
+                  "tickers": [{"ticker": t, "reason": NOT_IN_UNIVERSE_REASON} for t in cut]}
+
+
 def build_nvdr(output_dir: Path):
     nvdr_path = Path(__file__).resolve().parents[1] / 'nvdr_history.csv'
     if not nvdr_path.exists():
@@ -422,10 +452,13 @@ def main():
         print("\nกำลังรวมข้อมูลทุก scan เข้าตารางเดียว (combined.json)...")
         growth_map = build_growth_map()
         combined = build_combined(individual, growth_map)
+        combined, excluded = drop_not_in_universe(combined, load_symbol_sources()[0])
         combined_path = OUTPUT_DIR / "combined.json"
         combined_out = {
             "generated_at": generated_at,
             "data": combined,
+            # เพิ่ม: ticker ที่ตัดออกเพราะไม่อยู่ใน universe รอบนี้ (เพิกถอน / เปลี่ยนชื่อ) พร้อมเหตุผล
+            "excluded_not_in_universe": excluded,
         }
         combined_path.write_text(json.dumps(combined_out, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         print(f"  ✓ combined.json: {len(combined)} ticker (ผ่านอย่างน้อย 1 scan)")
