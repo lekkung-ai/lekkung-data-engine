@@ -394,6 +394,16 @@ jobs:
         timeout-minutes: 10
         run: python -X utf8 tools/scanner/build_overview.py --stockdesk-dir stockdesk_repo
 
+      - name: RS line (rs_line.json)
+        if: steps.run_pipeline.outputs.non_trading != 'true'
+        # กราฟ RS line หน้าหุ้นของ stockdesk: ราคาปิด ÷ SET_INDEX (วันเดียวกัน) + MA30 · 2 ปี · สูตร tools/core/rs_line.py
+        # อ่านไฟล์ในเครื่องเท่านั้น — data/history (cache เดิม) + SET_INDEX.csv · ไม่ดึงข้อมูลภายนอก
+        # เขียน data/results/output/rs_line.json (atomic) → step Copy JSON (cp *.json) พาไป stockdesk · ไม่อยู่ใน HISTORY_ALLOWLIST
+        # ไม่อยู่ใน run_all.py → ไม่เข้า failed_steps · พังแล้ว job ต้องไม่แดง: ไม่มีไฟล์ใหม่ = stockdesk เก็บไฟล์เดิม
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -X utf8 tools/scanner/build_rs_line.py
+
       - name: Copy JSON to stockdesk
         if: steps.run_pipeline.outputs.non_trading != 'true'
         run: |
