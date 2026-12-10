@@ -422,7 +422,9 @@ def build(history_dir: Path, set_index_file: Path, today_dir: Path, stockdesk_di
     section("volume", lambda: build_volume(set_df, day))
 
     def leaders():
-        stage = {r["Ticker"]: r.get("Stage") for r in rows_of(read_json(today_dir / "market_stage.json"))}
+        # ผู้นำใช้ Stage ยืนยัน (แบบ D) · ไฟล์ที่ยังไม่มีฟิลด์ = Stage ดิบ
+        stage = {r["Ticker"]: r.get("Stage_Confirmed") or r.get("Stage")
+                 for r in rows_of(read_json(today_dir / "market_stage.json"))}
         rs = {r["Ticker"]: r.get("RS_Rating") for r in rows_of(read_json(today_dir / "rs_ranking.json"))}
         pp: dict = {}
         cev = capital_events or stockdesk_dir / "public" / "data" / "capital_events.json"

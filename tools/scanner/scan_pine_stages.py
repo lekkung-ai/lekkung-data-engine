@@ -10,8 +10,9 @@ warnings.filterwarnings("ignore")
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from config import ADTV_MIN_MB, HISTORY_DIR, IPO_STAGE, PINE_STAGES_FILE
 from utils import calculate_adtv, load_price_volume, iter_stock_files
-from stage_core import emas, get_stage  # สูตร Stage ชุดเดียว (ใช้ร่วมกับ scan_stage_all.py)
+from stage_core import CONFIRM_LOOKBACK, confirmed_today, emas, get_stage, raw_stages  # สูตร Stage + การยืนยันชุดเดียว (ใช้ร่วมกับ scan_stage_all.py)
 
+INT_NULLABLE_COLS = ("Stage_Pending_Days", "Bar_Count_Confirmed")  # จำนวนเต็ม / ว่าง (ไม่ให้เป็น 2.0 ใน CSV)
 EMA200_MIN_BARS = 200  # tv_ema(…, 200) ต้องมีอย่างน้อยเท่านี้ — น้อยกว่า = ยังคำนวณ stage ไม่ได้ (IPO)
 
 
@@ -63,6 +64,14 @@ def scan_pine_script_stages():
                 else:
                     break
 
+            # Stage ยืนยัน (แบบ D · stage_core) — ฟิลด์เพิ่ม Stage / Bar_Count เดิมไม่แตะ · IPO = ยืนยันเป็น IPO
+            if latest_stage == IPO_STAGE:
+                conf = {"Stage_Confirmed": IPO_STAGE, "Stage_Pending": None, "Stage_Pending_Days": None,
+                        "Bar_Count_Confirmed": None}
+            else:
+                conf = confirmed_today(raw_stages(p_series, ema_15, ema_50, ema_200, CONFIRM_LOOKBACK))
+                conf["Stage_Confirmed"] = conf["Stage_Confirmed"] or latest_stage
+
             rank_map = {
                 "S.Bull": 1,
                 "Bull": 2,
@@ -83,6 +92,7 @@ def scan_pine_script_stages():
                     "EMA50": round(ema_50.iloc[-1], 2),
                     "EMA200": round(ema_200.iloc[-1], 2),
                     "Bar_Count": bar_count,
+                    **conf,
                     "ADTV(MB)": round(adtv_mb, 1),
                     "_Rank": rank_map.get(latest_stage, 8),
                 }
@@ -96,6 +106,8 @@ def scan_pine_script_stages():
             .sort_values(by=["_Rank", "ADTV(MB)"], ascending=[True, False])
             .drop(columns=["_Rank"])
         )
+        for col in INT_NULLABLE_COLS:
+            df_final[col] = pd.to_numeric(df_final[col], errors="coerce").astype("Int64")
         df_final.to_csv(PINE_STAGES_FILE, index=False, encoding="utf-8-sig")
 
         stages = [

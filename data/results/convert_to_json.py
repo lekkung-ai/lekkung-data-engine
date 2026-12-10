@@ -62,6 +62,7 @@ COMBINED_DEPS = {"market_stage", "rs_ranking", "weinstein"}
 # (99 → 99.0) · คืนเป็นจำนวนเต็ม + null เหมือนเดิมให้ไฟล์ที่เดิมเป็น int
 # (oliver_kell ไม่อยู่ในนี้ — scan_oliver_kell.py เขียน RS_Rating เป็น float มาแต่เดิม)
 INT_RS_RATING_SCANS = {"rs_ranking", "sepa", "weinstein", "sepa_checklist"}
+INT_NULLABLE_COLS = ("Stage_Pending_Days", "Bar_Count_Confirmed")
 # ไฟล์ใหญ่ (ทุกหุ้น) ที่ไม่มีใครอ่านด้วยตา → เขียน JSON แบบไม่เว้นวรรค ให้ไฟล์เล็ก
 COMPACT_JSON_SCANS = {"sepa_checklist", "kell_checklist"}
 
@@ -104,6 +105,9 @@ def build_individual_jsons() -> dict[str, list[dict]]:
             print(f"  ❌ MISSING GUARD: ไม่พบ {filename} (scan ล่ม/ไม่ได้รัน?) — "
                   f"ข้าม ไม่เขียน {key}.json คงไฟล์เดิม")
             continue
+        for col in INT_NULLABLE_COLS:  # Stage ยืนยัน (market_stage / stage_all): จำนวนเต็ม / null ไม่ใช่ 2.0
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").round().astype("Int64")
         if key in INT_RS_RATING_SCANS and "RS_Rating" in df.columns:
             df["RS_Rating"] = pd.to_numeric(df["RS_Rating"], errors="coerce").round().astype("Int64")
         records = df_to_records(df)

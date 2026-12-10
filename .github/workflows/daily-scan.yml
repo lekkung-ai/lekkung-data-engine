@@ -471,6 +471,10 @@ jobs:
           # lekkung_history.json in production.
           python -X utf8 scripts/compute_scan_history.py || echo "compute_scan_history failed"
 
+          # 6b. Stage ยืนยัน (แบบ D) ย้อนหลัง → market_stage_transitions.json "confirmedRuns" (เพิ่มอย่างเดียว)
+          # data_engine tools/scanner/stage_confirm_history.py · กติกาชุดเดียวกับสแกน (stage_core.py) · พังแล้วเว็บใช้ Stage ดิบ
+          python -X utf8 ../tools/scanner/stage_confirm_history.py --stockdesk-dir . || echo "stage_confirm_history failed"
+
           # 7. Compute new/dropped tickers per scan
           python -X utf8 scripts/compute_scan_diff.py || echo "compute_scan_diff failed"
 

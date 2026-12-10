@@ -325,3 +325,15 @@ def test_as_of_point_in_time(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_leaders_use_confirmed_stage_with_raw_fallback(tmp_path):
+    """ผู้นำใช้ Stage_Confirmed (แบบ D) · ไม่มีฟิลด์ = Stage ดิบ"""
+    hist, today, sd = make_env(tmp_path)
+    stage = [{"Ticker": "E0", "Stage": "S.Bull"},                                   # ไม่มีฟิลด์ → ดิบ S.Bull
+             {"Ticker": "E1", "Stage": "S.Bull", "Stage_Confirmed": "Warning"},    # ยังรอยืนยัน → ไม่เป็นผู้นำ
+             {"Ticker": "LEAD", "Stage": "Warning", "Stage_Confirmed": "Bull"}]    # ยืนยันขาขึ้นอยู่ → ยังเป็นผู้นำ
+    (today / "market_stage.json").write_text(json.dumps(stage))
+    out = B.build(hist, hist / "SET_INDEX.csv", today, sd, sector_map=sd / "data" / "scans" / "sector_map.json",
+                  log=lambda *_: None)
+    assert [r["t"] for r in out["leaders"]["rows"]] == ["E0", "LEAD"]

@@ -15,7 +15,7 @@ sys.path.append(str(Path(__file__).resolve().parents[2]))
 from config import HISTORY_DIR, IPO_STAGE
 from utils import iter_stock_files
 from data_utils import load_close_volume
-from stage_core import UNKNOWN, emas, get_stage  # สูตร Stage ชุดเดียวกับ scan_pine_stages.py
+from stage_core import CONFIRM_LOOKBACK, UNKNOWN, confirmed_today, emas, get_stage, raw_stages  # สูตร Stage + การยืนยันชุดเดียวกับ scan_pine_stages.py
 
 OUTPUT_FILE = Path(__file__).resolve().parents[2] / 'data' / 'results' / 'stage_all.csv'
 UNKNOWN_LABEL = "Unknown"
@@ -45,7 +45,8 @@ def scan_stage_all():
                     p_30d = float(p_series.iloc[last - 30])
                     chg30d = round(((float(p_series.iloc[last]) - p_30d) / p_30d) * 100, 2)
                 results.append({"Ticker": ticker, "Stage": IPO_STAGE,
-                                "Price": round(p_series.iloc[last], 2), "Chg30D": chg30d})
+                                "Price": round(p_series.iloc[last], 2), "Chg30D": chg30d,
+                                "Stage_Confirmed": IPO_STAGE, "Stage_Pending": None, "Stage_Pending_Days": None})
                 continue
 
             e15, e50, e200 = emas(p_series)
@@ -60,8 +61,12 @@ def scan_stage_all():
                 e50.iloc[last],
                 e200.iloc[last],
             )
+            conf = confirmed_today(raw_stages(p_series, e15, e50, e200, CONFIRM_LOOKBACK))
+            confirmed = conf["Stage_Confirmed"] or stage
             if stage == UNKNOWN:
                 stage = UNKNOWN_LABEL  # ไฟล์นี้ใช้ชื่อ "Unknown" มาแต่เดิม (stage_all.json) — คงไว้
+            if confirmed == UNKNOWN:
+                confirmed = UNKNOWN_LABEL
 
             chg30d = None
             if last >= 30:
@@ -74,12 +79,16 @@ def scan_stage_all():
                 "Stage": stage,
                 "Price": round(p_series.iloc[last], 2),
                 "Chg30D": chg30d,
+                "Stage_Confirmed": confirmed,
+                "Stage_Pending": conf["Stage_Pending"],
+                "Stage_Pending_Days": conf["Stage_Pending_Days"],
             })
         except Exception:
             pass
 
     if results:
         df = pd.DataFrame(results).sort_values("Ticker")
+        df["Stage_Pending_Days"] = pd.to_numeric(df["Stage_Pending_Days"], errors="coerce").astype("Int64")
         df.to_csv(OUTPUT_FILE, index=False, encoding='utf-8-sig')
         print(f"เสร็จ: {len(results)} หุ้น -> {OUTPUT_FILE}")
         stage_counts = df['Stage'].value_counts()
