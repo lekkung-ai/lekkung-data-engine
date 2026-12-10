@@ -58,3 +58,15 @@ if __name__ == "__main__":
     for fn in fns:
         fn()
     print(f"OK {len(fns)} tests")
+
+
+def test_tv_ema_seeds_with_sma_like_pine():
+    """tv_ema: แท่งก่อน n = NaN · แท่ง n = SMA · ต่อไป recursive (k = 2/(n+1)) · สั้นกว่า n = NaN ทั้งเส้น"""
+    from tools.core.indicators import tv_ema
+    s = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0])
+    e = tv_ema(s, 3)
+    assert e.iloc[:2].isna().all()
+    assert e.iloc[2] == 2.0
+    assert abs(e.iloc[3] - (2.0 + 0.5 * (4.0 - 2.0))) < 1e-12
+    assert abs(e.iloc[4] - (3.0 + 0.5 * (5.0 - 3.0))) < 1e-12
+    assert tv_ema(pd.Series([1.0, 2.0]), 3).isna().all()

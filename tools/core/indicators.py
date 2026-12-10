@@ -17,6 +17,18 @@ def ema(close: pd.Series, n: int) -> pd.Series:
     return close.ewm(span=n, adjust=False).mean()
 
 
+def tv_ema(close: pd.Series, n: int) -> pd.Series:
+    """EMA แบบ TradingView (Pine ta.ema): ค่าแรกที่แท่ง n = SMA n แท่งแรก แล้ว recursive ต่อ (k = 2/(n+1))
+    ก่อนแท่ง n = NaN · ข้อมูลสั้นกว่า n = NaN ทั้งเส้น · ใช้กับ Market Stage (tools/scanner/stage_core.py)"""
+    if len(close) < n:
+        return pd.Series(np.nan, index=close.index)
+    sma = close.rolling(window=n, min_periods=n).mean()
+    seeded = close.copy()
+    seeded.iloc[: n - 1] = np.nan
+    seeded.iloc[n - 1] = sma.iloc[n - 1]
+    return seeded.ewm(span=n, adjust=False).mean()
+
+
 def adr_pct(high: pd.Series, low: pd.Series, n: int = 20) -> pd.Series:
     """ADR% = ค่าเฉลี่ย n แท่งของ (High/Low − 1) × 100 · แท่งที่ Low ≤ 0 ไม่นับ"""
     r = (high / low.where(low > 0) - 1) * 100

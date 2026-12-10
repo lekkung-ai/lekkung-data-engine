@@ -2,7 +2,6 @@ import sys
 import warnings
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 warnings.filterwarnings("ignore")
@@ -11,38 +10,9 @@ warnings.filterwarnings("ignore")
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 from config import ADTV_MIN_MB, HISTORY_DIR, IPO_STAGE, PINE_STAGES_FILE
 from utils import calculate_adtv, load_price_volume, iter_stock_files
+from stage_core import emas, get_stage  # สูตร Stage ชุดเดียว (ใช้ร่วมกับ scan_stage_all.py)
 
 EMA200_MIN_BARS = 200  # tv_ema(…, 200) ต้องมีอย่างน้อยเท่านี้ — น้อยกว่า = ยังคำนวณ stage ไม่ได้ (IPO)
-
-
-def tv_ema(series, length):
-    if len(series) < length:
-        return pd.Series(np.nan, index=series.index)
-    sma = series.rolling(window=length, min_periods=length).mean()
-    mod_series = series.copy()
-    mod_series.iloc[: length - 1] = np.nan
-    mod_series.iloc[length - 1] = sma.iloc[length - 1]
-    return mod_series.ewm(span=length, adjust=False).mean()
-
-
-def get_stage(p, e15, e50, e200):
-    if pd.isna(e200) or pd.isna(p) or pd.isna(e50):
-        return "UNKNOWN"
-    if p > e50 and p < e200 and e50 < e200:
-        return "Recovery"
-    if p > e50 and p > e200 and e50 < e200:
-        return "Accumulation"
-    if p > e50 and p > e200 and e50 > e200:
-        if p > e15 and e15 > e50:
-            return "S.Bull"
-        return "Bull"
-    if p < e50 and p > e200 and e50 > e200:
-        return "Warning"
-    if p < e50 and p < e200 and e50 > e200:
-        return "Distribution"
-    if p < e50 and p < e200 and e50 < e200:
-        return "Bear"
-    return "UNKNOWN"
 
 
 def scan_pine_script_stages():
@@ -63,9 +33,7 @@ def scan_pine_script_stages():
 
             adtv_mb = calculate_adtv(p_series, v_series, window=50)
 
-            ema_15 = tv_ema(p_series, 15)
-            ema_50 = tv_ema(p_series, 50)
-            ema_200 = tv_ema(p_series, 200)
+            ema_15, ema_50, ema_200 = emas(p_series)
 
             idx_last = len(p_series) - 1
             latest_stage = get_stage(

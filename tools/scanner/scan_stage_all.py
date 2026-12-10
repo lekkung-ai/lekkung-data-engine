@@ -5,7 +5,6 @@ scan_stage_all.py
 Output: stage_all.csv -> stage_all.json
 """
 import pandas as pd
-import numpy as np
 import warnings
 import sys
 from pathlib import Path
@@ -16,30 +15,11 @@ sys.path.append(str(Path(__file__).resolve().parents[2]))
 from config import HISTORY_DIR, IPO_STAGE
 from utils import iter_stock_files
 from data_utils import load_close_volume
+from stage_core import UNKNOWN, emas, get_stage  # สูตร Stage ชุดเดียวกับ scan_pine_stages.py
 
 OUTPUT_FILE = Path(__file__).resolve().parents[2] / 'data' / 'results' / 'stage_all.csv'
-
-
-def tv_ema(series, length):
-    if len(series) < length:
-        return pd.Series(np.nan, index=series.index)
-    sma = series.rolling(window=length, min_periods=length).mean()
-    mod = series.copy()
-    mod.iloc[:length - 1] = np.nan
-    mod.iloc[length - 1] = sma.iloc[length - 1]
-    return mod.ewm(span=length, adjust=False).mean()
-
-
-def get_stage(p, e15, e50, e200):
-    if p > e50 and p < e200 and e50 < e200: return "Recovery"
-    if p > e50 and p > e200 and e50 < e200: return "Accumulation"
-    if p > e50 and p > e200 and e50 > e200:
-        if p > e15 and e15 > e50: return "S.Bull"
-        return "Bull"
-    if p < e50 and p > e200 and e50 > e200: return "Warning"
-    if p < e50 and p < e200 and e50 > e200: return "Distribution"
-    if p < e50 and p < e200 and e50 < e200: return "Bear"
-    return "Unknown"
+UNKNOWN_LABEL = "Unknown"
+MIN_BARS = 201  # สั้นกว่านี้ = IPO (scan_pine_stages ใช้ 200 — คงของเดิมแต่ละไฟล์ ผลดิบไม่เปลี่ยน)
 
 
 def scan_stage_all():
@@ -57,7 +37,7 @@ def scan_stage_all():
             if loaded is None:
                 continue
             p_series, _ = loaded
-            if len(p_series) < 201:
+            if len(p_series) < MIN_BARS:
                 # ประวัติสั้น (IPO): เดิมถูกตัดทิ้ง → ใส่ stage "IPO" (ไม่เดา) + ราคา / Chg30D ถ้าคำนวณได้
                 last = len(p_series) - 1
                 chg30d = None
@@ -68,9 +48,7 @@ def scan_stage_all():
                                 "Price": round(p_series.iloc[last], 2), "Chg30D": chg30d})
                 continue
 
-            e15 = tv_ema(p_series, 15)
-            e50 = tv_ema(p_series, 50)
-            e200 = tv_ema(p_series, 200)
+            e15, e50, e200 = emas(p_series)
 
             last = len(p_series) - 1
             if pd.isna(e200.iloc[last]):
@@ -82,6 +60,8 @@ def scan_stage_all():
                 e50.iloc[last],
                 e200.iloc[last],
             )
+            if stage == UNKNOWN:
+                stage = UNKNOWN_LABEL  # ไฟล์นี้ใช้ชื่อ "Unknown" มาแต่เดิม (stage_all.json) — คงไว้
 
             chg30d = None
             if last >= 30:
