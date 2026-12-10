@@ -1,5 +1,7 @@
 """VCP footprint — pure functions (ไม่มี I/O). ใช้จาก scan_sepa.py เป็นคอลัมน์เพิ่มเท่านั้น."""
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -10,6 +12,8 @@ MIN_SWING_TICKS = 3
 MIN_LEG_BARS = 5
 ADAPT_RATIO = 0.30
 CONTRACT_RATIO = 0.75
+# จุดคัท SEPA = pivot × STOP_RATIO (ต่ำกว่าจุดซื้อที่ pivot 7% · ผู้ใช้เลือก K2 จากรายงาน stockdesk scratch/sepa-vcp_2026-12-10)
+STOP_RATIO = 0.93
 
 VCP_KEYS = (
     "VCP_Weeks",
@@ -21,6 +25,7 @@ VCP_KEYS = (
     "VCP_Pivot",
     "VCP_ToPivot",
     "VCP_Footprint",
+    "VCP_Stop",
 )
 
 
@@ -47,6 +52,19 @@ def thai_tick(price: float) -> float:
     if price < 400:
         return 1.0
     return 2.0
+
+
+def floor_to_tick(price: float) -> float:
+    """ปัดลงให้ตรงช่องราคา SET (tick ของระดับราคานั้น)"""
+    tick = thai_tick(price)
+    return round(math.floor(price / tick + 1e-9) * tick, 2)
+
+
+def stop_from_pivot(pivot) -> float | None:
+    """จุดคัท SEPA = pivot × STOP_RATIO ปัดลงตาม tick · ไม่มี pivot = None"""
+    if pivot is None or not np.isfinite(pivot) or pivot <= 0:
+        return None
+    return floor_to_tick(float(pivot) * STOP_RATIO)
 
 
 def swing_threshold_pct(close: float) -> float:
@@ -203,6 +221,7 @@ def vcp_metrics(df: pd.DataFrame) -> dict:
             "VCP_Pivot": None if pivot is None else round(float(pivot), 2),
             "VCP_ToPivot": _r1(to_pivot),
             "VCP_Footprint": f"{weeks}W {round(max_depth)}/{round(final_depth)} {t_count}T",
+            "VCP_Stop": stop_from_pivot(None if pivot is None else round(float(pivot), 2)),
         }
     except Exception:
         return _empty()

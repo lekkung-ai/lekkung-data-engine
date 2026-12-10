@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from vcp import MIN_LEG_BARS, adaptive_swings, swing_threshold_pct, thai_tick, vcp_metrics  # noqa: E402
+from vcp import MIN_LEG_BARS, VCP_KEYS, adaptive_swings, floor_to_tick, stop_from_pivot, swing_threshold_pct, thai_tick, vcp_metrics  # noqa: E402
 
 
 def make_df(waypoints, pre_bars=60, pre_price=None, vol=None, spread=0.002):
@@ -267,3 +267,25 @@ def test_no_counted_t_with_shallow_right_leg_keeps_right_high():
     assert r["VCP_T"] == 0, r
     assert r["VCP_Pivot"] < 100, r          # ไม่ถูกดึงไปยอดฐาน
     assert r["VCP_FinalDepth"] < 3, r
+
+
+def test_stop_is_pivot_x093_floored_to_tick():
+    assert stop_from_pivot(19.69) == 18.3      # 18.3117 → tick 0.10
+    assert stop_from_pivot(9.74) == 9.05       # 9.0582 → tick 0.05
+    assert stop_from_pivot(100.0) == 93.0      # tick 0.25 พอดี
+    assert stop_from_pivot(26.9) == 25.0       # 25.017 → tick 0.25 (ระดับ 25–100)
+    assert stop_from_pivot(2.15) == 1.99       # 1.9995 → ระดับ < 2 tick 0.01
+    assert stop_from_pivot(450.0) == 418.0     # 418.5 → tick 2
+    assert floor_to_tick(18.3) == 18.3          # ค่าที่ตรง tick อยู่แล้วไม่ถูกปัดลงอีกช่อง
+
+
+def test_stop_none_without_pivot():
+    assert stop_from_pivot(None) is None and stop_from_pivot(float("nan")) is None and stop_from_pivot(0) is None
+    r = vcp_metrics(make_df([(0, 100), (10, 99), (14, 100.5)]))   # ทำจุดสูงใหม่ → no base
+    assert r["VCP_Pivot"] is None and r["VCP_Stop"] is None, r
+    assert "VCP_Stop" in VCP_KEYS
+
+
+def test_stop_follows_pivot_in_metrics():
+    r = vcp_metrics(_rjh_df())
+    assert r["VCP_Pivot"] == 19.69 and r["VCP_Stop"] == 18.3, r
