@@ -164,6 +164,13 @@ def vcp_metrics(df: pd.DataFrame) -> dict:
                 # Pivot / FinalDepth / VolRatio อิง T สุดท้ายที่นับได้ (ตามหนังสือ)
                 final_depth, last_hi = counted[-1], counted_hi[-1]
                 max_depth = max(counted)
+            elif f_hi == len(h) - 1:
+                # ไม่มี T ที่นับได้ + ขาขวาเพิ่งทำจุดสูงวันนี้ (ยังไม่มีแท่งย่อตาม) → ขาขวาวัดไม่ได้
+                # ใช้ฐานทั้งก้อนเป็น leg เดียว: pivot = ยอดฐาน · ความลึก = ยอดฐาน → จุดต่ำ · วอลุ่มทั้งฐาน
+                # (เดิมอิงแท่งวันนี้ → ความลึก 0/0 · pivot = High วันนี้ · วอลุ่ม = วันทะลุ เช่น RJH 2026-12-08)
+                dd = (h[0] - l[1:].min()) / h[0] * 100.0
+                final_depth, last_hi = dd, 0
+                max_depth = dd
             else:
                 final_depth, last_hi = f_depth, f_hi
                 max_depth = f_depth

@@ -228,3 +228,42 @@ if __name__ == "__main__":
             print(f"FAIL {name}: {e}")
     print(f"{len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)
+
+
+# RJH 2026-12-08 (ราคา Yahoo): ยอดฐาน 19.69 → ย่อ 11.6% ใน 4 แท่ง (สั้นกว่า MIN_LEG_BARS ไม่นับ) → ขาขวาทำจุดสูง 19.35 วันนี้
+RJH_BASE = [  # High, Low, Close, Volume
+    (19.69, 17.81, 18.15, 1134900), (18.60, 17.95, 18.00, 1010200), (18.30, 17.66, 17.71, 407200),
+    (17.71, 17.41, 17.71, 236500), (17.66, 17.41, 17.61, 187900), (18.25, 17.66, 18.05, 310700),
+    (18.40, 17.90, 17.95, 512300), (18.45, 17.90, 18.35, 839400), (18.50, 18.10, 18.20, 308000),
+    (18.25, 17.95, 18.15, 206800), (18.40, 18.20, 18.30, 226900), (18.45, 18.30, 18.40, 133600),
+    (18.75, 18.45, 18.65, 416200), (18.65, 18.25, 18.45, 251500), (18.45, 18.30, 18.35, 77600),
+    (19.35, 18.45, 18.95, 936200),
+]
+
+
+def _rjh_df():
+    pre = np.linspace(12.0, 18.5, 80)
+    hi = list(pre * 1.01) + [b[0] for b in RJH_BASE]
+    lo = list(pre * 0.99) + [b[1] for b in RJH_BASE]
+    cl = list(pre) + [b[2] for b in RJH_BASE]
+    vo = [500000.0] * len(pre) + [float(b[3]) for b in RJH_BASE]
+    return pd.DataFrame({"High": hi, "Low": lo, "Close": cl, "Volume": vo})
+
+
+def test_no_counted_t_and_new_right_high_today_uses_base_top():
+    """F1': ไม่มี T + ขาขวาทำจุดสูงวันนี้ → pivot = ยอดฐาน ไม่ใช่ High วันนี้ (ความลึกไม่เป็น 0/0)"""
+    r = vcp_metrics(_rjh_df())
+    assert r["VCP_T"] == 0 and r["VCP_Weeks"] == 3, r
+    assert r["VCP_Pivot"] == 19.69, r
+    assert r["VCP_MaxDepth"] == 11.6 and r["VCP_FinalDepth"] == 11.6, r
+    assert r["VCP_ToPivot"] == 3.8, r   # (19.69 − 18.95) / 19.69
+    assert r["VCP_Footprint"] == "3W 12/12 0T", r
+
+
+def test_no_counted_t_with_shallow_right_leg_keeps_right_high():
+    """ฐานแคบแบบ SCP: ไม่มี T แต่ขาขวามีแท่งย่อตามแล้ว (ลึก < เกณฑ์) → pivot = จุดสูงขาขวาเหมือนเดิม"""
+    wp = [(0, 100), (3, 96.5), (40, 99), (60, 98)]
+    r = vcp_metrics(make_df(wp))
+    assert r["VCP_T"] == 0, r
+    assert r["VCP_Pivot"] < 100, r          # ไม่ถูกดึงไปยอดฐาน
+    assert r["VCP_FinalDepth"] < 3, r
