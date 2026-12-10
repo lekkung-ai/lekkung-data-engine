@@ -49,8 +49,24 @@ def test_recovery_by_direction_and_accumulation_always_waits():
     assert confirmed(["Bear", "Recovery"]) == ["Bear", "Bear"]          # ขึ้น → รอ
     assert confirmed(["Warning", "Recovery"]) == ["Warning", "Warning"]
     assert confirmed(["Bull", "Recovery"]) == ["Bull", "Recovery"]      # ลง → ทันที
-    assert confirmed(["Bull", "Accumulation"]) == ["Bull", "Bull"]      # เข้า Accumulation รอเสมอ
+    assert confirmed(["Bull", "Accumulation"]) == ["Bull", "Accumulation"]   # ลง → ทันที (แก้ 2026-12-10)
+    assert confirmed(["S.Bull", "Accumulation"]) == ["S.Bull", "Accumulation"]
+    assert confirmed(["Recovery", "Accumulation"]) == ["Recovery", "Recovery"]  # ขึ้น → รอ
+    assert confirmed(["Warning", "Bull"]) == ["Warning", "Warning"]             # ขึ้น → รอ
     assert sc.needs_wait("Bear", "Warning") is False
+
+
+def test_direction_table_every_pair():
+    """ตารางทิศทุกคู่ = ที่ผู้ใช้ตัดสิน: รอเฉพาะ "ขึ้น" · ต่างจากงาน 0112e69 เฉพาะ Bull / S.Bull → Accumulation"""
+    up, weak = ("S.Bull", "Bull"), ("Warning", "Distribution", "Bear")
+    wait = {(f, t) for f in ("Accumulation", "Recovery") + weak for t in up}          # → Bull / S.Bull
+    wait |= {(f, "Accumulation") for f in ("Recovery",) + weak}                       # → Accumulation
+    wait |= {(f, "Recovery") for f in weak}                                           # → Recovery
+    stages = list(sc.STAGE_LEVEL)
+    for f in stages:
+        for t in stages:
+            assert sc.needs_wait(f, t) == ((f, t) in wait), (f, t)
+    assert sc.needs_wait("IPO", "Bull") is False and sc.needs_wait("Bear", "IPO") is False
 
 
 def test_pending_restarts_when_target_group_changes():

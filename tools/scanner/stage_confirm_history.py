@@ -23,7 +23,7 @@ sys.path.append(str(Path(__file__).resolve().parent))
 from stage_core import CONFIRM_UP_DAYS, confirm_sequence  # noqa: E402
 
 TRANSITIONS = Path("data") / "scans" / "market_stage_transitions.json"
-RULE = "D: เข้า Accumulation/Bull/S.Bull (และ Recovery จากขาลง) รอ 3 วัน · ตกเป็น Warning/Distribution/Bear ทันที"
+RULE = "D: ขึ้นระดับ (→ Accumulation/Bull/S.Bull · Recovery จากขาลง) รอ 3 วัน · ลงระดับ (รวม Bull/S.Bull → Accumulation) เปลี่ยนทันที"
 
 
 def daily_raw(runs: list, dates: list[str]) -> list[str | None]:

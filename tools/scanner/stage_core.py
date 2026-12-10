@@ -2,11 +2,11 @@
 
 Stage ดิบ = ราคาปิดเทียบ EMA15 / EMA50 / EMA200 แบบ TradingView (indicators.tv_ema) ของแท่งนั้นแท่งเดียว
 Stage ยืนยัน (แบบ D · ผู้ใช้ตัดสิน 2026-12-10 จากรายงาน stockdesk scratch/stage-confirm_2026-12-09):
-  - เข้า Accumulation / Bull / S.Bull → Stage ดิบต้องอยู่ในกลุ่มนั้นติดกัน CONFIRM_UP_DAYS วันทำการจึงยืนยัน
+  - ทิศตามลำดับ S.Bull / Bull > Accumulation > Recovery > Warning / Distribution / Bear (STAGE_LEVEL ตารางเดียว)
+    ขึ้น (ไประดับสูงกว่า) = Stage ดิบต้องอยู่ในกลุ่มนั้นติดกัน CONFIRM_UP_DAYS วันทำการจึงยืนยัน
     ระหว่างรอ คง Stage ที่ยืนยันเดิม + Stage_Pending / Stage_Pending_Days
-  - ตกเป็น Warning / Distribution / Bear → เปลี่ยนทันที
-  - เข้า Recovery → ตามทิศ: มาจาก Warning / Distribution / Bear (ขึ้น) = รอ · มาจาก Accumulation / Bull / S.Bull (ลง) = ทันที
-  - สลับในกลุ่มเดียวกัน (Bull ↔ S.Bull · Warning ↔ Distribution) = ทันที · IPO / UNKNOWN ไม่มีทิศ = ทันที
+  - ลง (ไประดับต่ำกว่า) = เปลี่ยนทันที · เช่น Bull / S.Bull → Accumulation (แก้ 2026-12-10)
+  - ระดับเดียวกัน = ทันที: Bull ↔ S.Bull · Warning ↔ Distribution ↔ Bear (ตามพฤติกรรมเดิม) · IPO / UNKNOWN ไม่มีทิศ = ทันที
   - ขึ้นแล้วกลับก่อนครบ = ไม่ยืนยัน (การนับเริ่มใหม่)
   - จำนวนวันใน Stage ยืนยัน (Bar_Count_Confirmed) นับตั้งแต่วันที่ Stage ดิบนั้นเริ่ม (ยืนยันวันนี้ = 3)
     รวมวันที่กำลังรอ Stage ใหม่ (Stage ยืนยันเดิมยังแสดงอยู่) · Bull นับวัน S.Bull รวมด้วย (กติกาเดียวกับ Bar_Count เดิม)
@@ -28,8 +28,8 @@ CONFIRM_LOOKBACK = 252
 
 UP_STAGES = ("Bull", "S.Bull")
 WEAK_STAGES = ("Warning", "Distribution")
-WAIT_TARGETS = ("Accumulation", "Bull", "S.Bull")
-IMMEDIATE_TARGETS = ("Warning", "Distribution", "Bear")
+# ระดับของ Stage (มาก = ดีกว่า) · เปลี่ยนไประดับที่สูงกว่า = รอ · เท่ากันหรือต่ำกว่า = ทันที
+STAGE_LEVEL = {"S.Bull": 4, "Bull": 4, "Accumulation": 3, "Recovery": 2, "Warning": 1, "Distribution": 1, "Bear": 1}
 # ลำดับจากดีไปแย่ (ตรงกับ _Rank ของ scan_pine_stages) — ใช้ตัดสินทิศของการเข้า Recovery
 STAGE_RANK = {"S.Bull": 1, "Bull": 2, "Accumulation": 3, "Recovery": 4, "Warning": 5, "Distribution": 6, "Bear": 7}
 
@@ -81,16 +81,10 @@ def family(stage: str | None) -> str | None:
 
 
 def needs_wait(confirmed: str | None, target: str) -> bool:
-    """ต้องรอ CONFIRM_UP_DAYS วันก่อนเปลี่ยนจาก confirmed → target ไหม (ตารางทิศอยู่ในรายงาน)"""
-    if confirmed is None or confirmed not in STAGE_RANK or target not in STAGE_RANK:
+    """ต้องรอ CONFIRM_UP_DAYS วันก่อนเปลี่ยนจาก confirmed → target ไหม = เป้าหมายอยู่ระดับสูงกว่า (STAGE_LEVEL)"""
+    if confirmed not in STAGE_LEVEL or target not in STAGE_LEVEL:
         return False
-    if family(confirmed) == family(target):
-        return False
-    if target in WAIT_TARGETS:
-        return True
-    if target == "Recovery":
-        return STAGE_RANK[confirmed] > STAGE_RANK["Recovery"]
-    return False
+    return STAGE_LEVEL[target] > STAGE_LEVEL[confirmed]
 
 
 def confirm_sequence(raw: list[str | None]) -> list[dict | None]:
