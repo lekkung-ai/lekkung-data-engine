@@ -2,11 +2,16 @@
 
 RS line = ราคาปิดหุ้น ÷ SET_INDEX ปิด (วันทำการเดียวกัน · วันที่ดัชนีไม่มีข้อมูล → ข้าม) + เส้นเฉลี่ย 30 วัน
 สูตรอยู่ที่ tools/core/rs_line.py (rs_line_same_day · rs_ma) · อ่านราคาแบบเดียวกับ scan_rs7.read_stock
-ช่วงวัน = 2 ปีปฏิทินย้อนจากวันล่าสุดของดัชนี (เท่ากับกราฟราคาหน้าหุ้น /api/chart range=2y) · MA30 คิดก่อนตัดช่วง
+ช่วงวัน = 1 ปีปฏิทินย้อนจากวันล่าสุดของดัชนี · MA30 คิดก่อนตัดช่วง
+
+รูปแบบไฟล์ (format 2 · เล็กที่สุดที่ทดสอบ 10 ธ.ค. 69: 1 ปี ~2.2 MB · repo โตหลัง git บีบอัด ~22 KB/วัน):
+  dates เก็บครั้งเดียว · tickers หุ้นละบรรทัด {"e": e, "rs": [...], "ma": [...]}
+  ค่าเป็นจำนวนเต็ม 4 หลัก · ค่าจริง = ตัวเลข × 10^-e (e ต่อหุ้น · ค่าสูงสุดของหุ้นนั้น = 1000–9999) · ไม่มีค่า = null
+  (ปัดคลาดสูงสุด ~0.5% ของค่า · ใช้วาดกราฟ ไม่ใช้คำนวณต่อ)
 
 อ่านไฟล์ในเครื่องเท่านั้น (data/history cache + SET_INDEX.csv) · ไม่ดึงข้อมูลภายนอก
 ไฟล์หุ้นเสีย → ข้ามตัวนั้น + warnings[] · ดัชนีอ่านไม่ได้ → ไฟล์ว่าง + warnings[] · exit 0 เสมอเมื่อเขียนไฟล์ได้ (job ไม่แดง)
-ทบทวนตอน refactor: RS line (ไฟล์ทั้ง universe ~ หลาย MB · ยังไม่มี Blue Dot / ลูกศรใน /scanner)
+ทบทวนตอน refactor: RS line (ยังไม่มี Blue Dot / ลูกศรใน /scanner)
 """
 from __future__ import annotations
 
@@ -32,20 +37,32 @@ from utils import iter_stock_files  # noqa: E402
 
 OUT_FILE = RESULTS_DIR / "output" / "rs_line.json"
 BKK = timezone(timedelta(hours=7))
-RANGE_YEARS = 2
-SIG_DIGITS = 5
+RANGE_YEARS = 1
+INT_DIGITS = 4
+FORMAT = 2
 
 
-def _sig(x) -> float | None:
+def scale_exp(values) -> int:
+    """e ที่ทำให้ค่าสูงสุด (สัมบูรณ์) ของหุ้น × 10^e อยู่ใน 1000–9999"""
+    m = max((abs(v) for v in values if v is not None and math.isfinite(v)), default=0.0)
+    if m <= 0:
+        return 0
+    e = INT_DIGITS - math.floor(math.log10(m)) - 1
+    if round(m * 10 ** e) >= 10 ** INT_DIGITS:   # ปัดแล้วล้นเป็น 5 หลัก (เช่น 9999.6)
+        e -= 1
+    return e
+
+
+def _int(x, e: int) -> int | None:
     try:
         x = float(x)
     except (TypeError, ValueError):
         return None
-    return float(f"{x:.{SIG_DIGITS}g}") if math.isfinite(x) else None
+    return int(round(x * 10 ** e)) if math.isfinite(x) else None
 
 
 def series_for(close: pd.Series, index_close: pd.Series, dates: pd.DatetimeIndex) -> dict | None:
-    """RS + MA30 ของหุ้นหนึ่งตัว จัดเรียงตาม dates (ไม่มีค่า = None) · ไม่มีค่าในช่วงเลย = None"""
+    """RS + MA30 ของหุ้นหนึ่งตัว จัดเรียงตาม dates เป็นจำนวนเต็ม × 10^e (ไม่มีค่า = None) · ไม่มีค่าในช่วงเลย = None"""
     rs = rsl.rs_line_same_day(close, index_close)
     if rs.empty:
         return None
@@ -53,13 +70,17 @@ def series_for(close: pd.Series, index_close: pd.Series, dates: pd.DatetimeIndex
     rs_d, ma_d = rs.reindex(dates), ma.reindex(dates)
     if rs_d.notna().sum() == 0:
         return None
-    return {"rs": [_sig(v) for v in rs_d], "ma": [_sig(v) for v in ma_d]}
+    rs_v = [None if pd.isna(v) else float(v) for v in rs_d]
+    ma_v = [None if pd.isna(v) else float(v) for v in ma_d]
+    e = scale_exp(rs_v + ma_v)
+    return {"e": e, "rs": [_int(v, e) for v in rs_v], "ma": [_int(v, e) for v in ma_v]}
 
 
 def build(history_dir: Path, set_index_file: Path) -> dict:
     out = {"generated_at": datetime.now(BKK).isoformat(timespec="seconds"), "as_of": None,
-           "range": f"{RANGE_YEARS}y", "ma_window": rsl.RS_MA_WINDOW,
+           "range": f"{RANGE_YEARS}y", "ma_window": rsl.RS_MA_WINDOW, "format": FORMAT,
            "formula": "rs = Close หุ้น ÷ Close SET_INDEX (วันเดียวกัน) · ma = ค่าเฉลี่ย rs 30 วัน",
+           "scale": "ค่าจริง = ตัวเลข × 10^-e (e ต่อหุ้น · จำนวนเต็ม 4 หลัก)",
            "dates": [], "tickers": {}, "warnings": []}
     try:
         idx = read_set_index(set_index_file)["Close"].dropna()
@@ -91,11 +112,19 @@ def build(history_dir: Path, set_index_file: Path) -> dict:
     return out
 
 
+def dumps(out: dict) -> str:
+    """JSON หุ้นละบรรทัด (dates ครั้งเดียว) — git เก็บส่วนต่างรายวันได้เล็ก · อ่านด้วย json.loads ปกติ"""
+    j = lambda x: json.dumps(x, ensure_ascii=False, separators=(",", ":"), allow_nan=False)  # noqa: E731
+    head = {k: v for k, v in out.items() if k != "tickers"}
+    rows = ",\n".join(f"{j(t)}:{j(v)}" for t, v in out.get("tickers", {}).items())
+    return j(head)[:-1] + ',"tickers":{\n' + rows + ("\n" if rows else "") + "}}\n"
+
+
 def write_json(out: dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(out, fh, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(dumps(out))
     os.replace(tmp, path)
 
 
@@ -110,7 +139,7 @@ def main(argv=None) -> int:
         out = build(a.history_dir, a.set_index or a.history_dir / "SET_INDEX.csv")
     except Exception as e:  # noqa: BLE001 — กันทุกกรณี: ยังเขียนไฟล์ว่าง + warning
         out = {"generated_at": datetime.now(BKK).isoformat(timespec="seconds"), "as_of": None, "range": f"{RANGE_YEARS}y",
-               "ma_window": rsl.RS_MA_WINDOW, "dates": [], "tickers": {}, "warnings": [f"build_rs_line ล้ม: {type(e).__name__}: {e}"]}
+               "ma_window": rsl.RS_MA_WINDOW, "format": FORMAT, "dates": [], "tickers": {}, "warnings": [f"build_rs_line ล้ม: {type(e).__name__}: {e}"]}
     for w in out["warnings"]:
         print(f"  ⚠️ {w}")
     try:
