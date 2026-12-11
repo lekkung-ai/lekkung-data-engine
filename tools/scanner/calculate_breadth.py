@@ -67,9 +67,9 @@ def load_ticker_close(file_path: Path) -> pd.Series | None:
     return series
 
 
-def load_universe_closes() -> dict[str, pd.Series]:
+def load_universe_closes(history_dir: Path | None = None) -> dict[str, pd.Series]:
     closes: dict[str, pd.Series] = {}
-    for file_path in sorted(HISTORY_DIR.glob("*.csv")):
+    for file_path in sorted((history_dir or HISTORY_DIR).glob("*.csv")):
         if file_path.stem == "SET_INDEX":   # Z2: ข้าม SET index ไม่ใช่หุ้น
             continue
         try:
@@ -83,21 +83,30 @@ def load_universe_closes() -> dict[str, pd.Series]:
 
 # ─── SET Index (^SET.BK ไม่เคยถูกเก็บใน data/history ของ pipeline นี้มาก่อน ต้องดึงสด) ──
 
+def read_set_index_csv(set_csv: Path) -> pd.DataFrame | None:
+    """SET_INDEX.csv → OHLCV (Date index) · ไม่ครบ (cols ขาด / < 200 แท่ง) → None · อ่านไม่ได้ → raise
+    (ไม่ดึงข้อมูลภายนอก — ใช้ร่วมกับ build_market_regime_history.py)"""
+    df = pd.read_csv(set_csv)
+    df = df.rename(columns={df.columns[0]: "Date"})
+    df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
+    df = df.dropna(subset=["Date", "Close"]).set_index("Date").sort_index()
+    # ต้องมี columns ที่ downstream ใช้: Open/High/Low/Close/Volume
+    need = {"Open", "High", "Low", "Close", "Volume"}
+    if need.issubset(df.columns) and len(df) >= 200:
+        return df[["Open", "High", "Low", "Close", "Volume"]]
+    return None
+
+
 def fetch_set_index() -> pd.DataFrame:
     # Z2: อ่าน SET_INDEX.csv (จาก 2_download_history) ก่อน — เลี่ยง yfinance rate-limit สด
     set_csv = HISTORY_DIR / "SET_INDEX.csv"
     if set_csv.exists():
         try:
-            df = pd.read_csv(set_csv)
-            df = df.rename(columns={df.columns[0]: "Date"})
-            df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-            df = df.dropna(subset=["Date", "Close"]).set_index("Date").sort_index()
-            # ต้องมี columns ที่ downstream ใช้: Open/High/Low/Close/Volume
-            need = {"Open", "High", "Low", "Close", "Volume"}
-            if need.issubset(df.columns) and len(df) >= 200:
+            df = read_set_index_csv(set_csv)
+            if df is not None:
                 print(f"  ✓ [Breadth] SET Index จาก SET_INDEX.csv: {len(df)} แท่ง")
-                return df[["Open", "High", "Low", "Close", "Volume"]]
-            print(f"  ⚠️ [Breadth] SET_INDEX.csv ไม่ครบ (rows={len(df)}, cols ขาด) → fallback set_index_source")
+                return df
+            print("  ⚠️ [Breadth] SET_INDEX.csv ไม่ครบ (rows < 200 หรือ cols ขาด) → fallback set_index_source")
         except Exception as e:
             print(f"  ⚠️ [Breadth] อ่าน SET_INDEX.csv ไม่ได้: {e} → fallback set_index_source")
 
@@ -244,6 +253,28 @@ def compute_breadth_matrix(close_df: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+def breadth_frames(closes: dict[str, pd.Series], set_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """SET + ราคาปิดทั้ง universe → (set_df + คอลัมน์ marker ตัดวันข้อมูลบางแล้ว, breadth matrix วันเดียวกัน,
+    วันที่ถูกตัด) · ใช้ร่วมระหว่าง main() (breadth.json) กับ build_market_regime_history.py (ไฟย้อนหลังทุกวัน)"""
+    marker = compute_ftd_dd(set_df)
+    set_df = set_df.copy()
+    set_df["marker"] = marker
+
+    close_df = pd.concat(closes, axis=1).sort_index()
+    close_df = close_df.reindex(set_df.index)  # บังคับ align วันที่ให้ตรงกับ SET Index ทุกกราฟ
+
+    valid_rows = close_df.notna().any(axis=1)
+    # a date where most stocks have no real bar (missing-data day whose copy rows were dropped, e.g.
+    # 2025-10-07) would give a breadth reading from a handful of stocks → leave that date out
+    n_bars = close_df.notna().sum(axis=1)
+    usual = n_bars.rolling(21, center=True, min_periods=1).median()
+    thin = valid_rows & (n_bars < BREADTH_MIN_DAY_SHARE * usual)
+    thin_dates = [d.strftime("%Y-%m-%d") for d in close_df.index[thin]]
+    close_df = close_df[valid_rows & ~thin]
+    set_df = set_df.loc[close_df.index]
+    return set_df, compute_breadth_matrix(close_df), thin_dates
+
+
 def classify_market_stage(breadth_tail: pd.DataFrame, marker_tail: list[str | None]) -> dict:
     dd_count_25d = sum(1 for m in marker_tail[-DD_MARKER_LOOKBACK_DAYS:] if m == "DD")
     pct_ma50_today = breadth_tail["pct_above_ma50"].iloc[-1]
@@ -304,26 +335,10 @@ def main():
         return
     print(f"  ✓ SET Index: {len(set_df)} แท่ง ({set_df.index[0].date()} - {set_df.index[-1].date()})")
 
-    marker = compute_ftd_dd(set_df)
-    set_df = set_df.copy()
-    set_df["marker"] = marker
-
-    close_df = pd.concat(closes, axis=1).sort_index()
-    close_df = close_df.reindex(set_df.index)  # บังคับ align วันที่ให้ตรงกับ SET Index ทุกกราฟ
-
-    valid_rows = close_df.notna().any(axis=1)
-    # a date where most stocks have no real bar (missing-data day whose copy rows were dropped, e.g.
-    # 2025-10-07) would give a breadth reading from a handful of stocks → leave that date out
-    n_bars = close_df.notna().sum(axis=1)
-    usual = n_bars.rolling(21, center=True, min_periods=1).median()
-    thin = valid_rows & (n_bars < BREADTH_MIN_DAY_SHARE * usual)
-    if thin.any():
-        print(f"  ⚠️ [Breadth] ข้าม {int(thin.sum())} วันที่หุ้นมีข้อมูลจริงไม่ถึง {BREADTH_MIN_DAY_SHARE:.0%} ของปกติ: "
-              + ", ".join(d.strftime("%Y-%m-%d") for d in close_df.index[thin]))
-    close_df = close_df[valid_rows & ~thin]
-    set_df = set_df.loc[close_df.index]
-
-    breadth_df = compute_breadth_matrix(close_df)
+    set_df, breadth_df, thin_dates = breadth_frames(closes, set_df)
+    if thin_dates:
+        print(f"  ⚠️ [Breadth] ข้าม {len(thin_dates)} วันที่หุ้นมีข้อมูลจริงไม่ถึง {BREADTH_MIN_DAY_SHARE:.0%} ของปกติ: "
+              + ", ".join(thin_dates))
 
     market_stage = classify_market_stage(breadth_df, set_df['marker'].tolist())
     print(f"  ✓ market_stage: {market_stage['stage']} (DD 25d: {market_stage['dd_count_25d']}, "

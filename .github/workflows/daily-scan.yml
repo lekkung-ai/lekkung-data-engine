@@ -394,6 +394,18 @@ jobs:
         timeout-minutes: 10
         run: python -X utf8 tools/scanner/build_overview.py --stockdesk-dir stockdesk_repo
 
+      - name: Market regime history (market_regime_history.json)
+        if: steps.run_pipeline.outputs.non_trading != 'true'
+        # ไฟสัญญาณ 0–3 ย้อนหลังทุกวันทำการ → Report Card (stockdesk calculate_report_card.py) แยกผลตามไฟของวันติดสแกน
+        # สูตรเดิมทั้งหมด: calculate_breadth.breadth_frames + classify_market_stage · build_overview.build_light (เรียกทีละวัน)
+        # อ่านไฟล์ในเครื่องเท่านั้น — data/history (cache เดิม) + SET_INDEX.csv + stockdesk_repo/data/history/*/breadth.json (flag วอลุ่ม 0)
+        # ตรวจวันล่าสุดกับ overview.json ของรอบนี้ (ไม่ตรง → warnings ในไฟล์) · คำนวณใหม่ทั้งไฟล์ทุกวัน → ไม่อยู่ใน HISTORY_ALLOWLIST
+        # เขียน data/results/output/market_regime_history.json (atomic) → step Copy JSON (cp *.json) พาไป stockdesk
+        # ไม่อยู่ใน run_all.py → ไม่เข้า failed_steps · พังแล้ว job ต้องไม่แดง (exit 0 + continue-on-error): ไม่มีไฟล์ใหม่ = stockdesk เก็บไฟล์เดิม
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -X utf8 tools/scanner/build_market_regime_history.py --stockdesk-dir stockdesk_repo
+
       - name: RS line (rs_line.json)
         if: steps.run_pipeline.outputs.non_trading != 'true'
         # กราฟ RS line หน้าหุ้นของ stockdesk: ราคาปิด ÷ SET_INDEX (วันเดียวกัน) + MA30 · 2 ปี · สูตร tools/core/rs_line.py
