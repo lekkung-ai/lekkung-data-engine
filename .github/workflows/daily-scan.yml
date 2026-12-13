@@ -719,40 +719,28 @@ jobs:
         if: always()
         run: python scripts/health_check.py --run-start "$RUN_START" ${{ steps.run_pipeline.outputs.non_trading == 'true' && '--non-trading-day' || '' }}
 
-      - name: Capture lekkung-core RS golden (temporary, 3 trading days)
-        # Pilot RS ranking สเปกข้อ 2 (ชั่วคราว: ครบ GOLDEN_MAX_DAYS วันแล้ว step นี้ไม่ทำอะไร → ถอดออกด้วย PR)
-        # เก็บ input + output ของ RS รอบนี้เป็น golden ของ lekkung-core: closes.parquet, exclude.txt,
-        # expected_rs.csv, env.txt (+ meta.json) → push เข้า branch golden/core-rs ของ lekkung-ai/trading-stack
-        # (private · ไม่เคย push main · ไม่ push ราคาดิบ / zip) · อยู่ท้าย job หลัง push stockdesk และ health check
-        # จึงไม่หน่วงการขึ้นเว็บ · continue-on-error: พังหรือไม่มี GOLDEN_WRITE_TOKEN = ไม่กระทบรอบ daily
+      - name: Capture lekkung-core RS golden (temporary, 2026-12-15/17/18 only)
+        # Pilot RS ranking สเปกข้อ 2 (ชั่วคราว: รันเฉพาะวันใน GOLDEN_DAYS เวลาไทย · หลัง 18 ธ.ค. ถอดออกด้วย PR)
+        # เก็บ input + output ของ RS รอบนี้เป็น golden ของ packages/core: closes.parquet, exclude.txt,
+        # expected_rs.csv, env.txt, meta.json → upload-artifact (14 วัน) · ไม่ push ที่ไหน ไม่มีราคาดิบ / zip
+        # อยู่ท้าย job หลัง push stockdesk และ health check จึงไม่หน่วงการขึ้นเว็บ · continue-on-error
         # pyarrow ติดตั้งใน venv แยก ($RUNNER_TEMP) ไม่ลง python ของ pipeline
+        id: golden
         if: >-
           always() && steps.run_pipeline.outputs.non_trading != 'true'
           && steps.price_gate.outcome == 'success' && steps.push_stockdesk.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 10
         env:
-          GOLDEN_WRITE_TOKEN: ${{ secrets.GOLDEN_WRITE_TOKEN }}
-          GOLDEN_MAX_DAYS: '3'
-          GOLDEN_BRANCH: golden/core-rs
+          GOLDEN_DAYS: '2026-12-15 2026-12-17 2026-12-18'
         run: |
           set -euo pipefail
-          if [ -z "${GOLDEN_WRITE_TOKEN}" ]; then echo "::warning::GOLDEN_WRITE_TOKEN not set - golden not captured"; exit 0; fi
+          TODAY=$(TZ=Asia/Bangkok date +%F)
+          case " $GOLDEN_DAYS " in
+            *" $TODAY "*) ;;
+            *) echo "::notice::$TODAY not in GOLDEN_DAYS - golden not captured"; exit 0 ;;
+          esac
           G="$RUNNER_TEMP/golden"; mkdir -p "$G"
-          TS="$RUNNER_TEMP/trading-stack"
-          git clone --quiet --no-checkout "https://x-access-token:${GOLDEN_WRITE_TOKEN}@github.com/lekkung-ai/trading-stack.git" "$TS"
-          cd "$TS"
-          if git ls-remote --exit-code --heads origin "$GOLDEN_BRANCH" >/dev/null 2>&1; then
-            git fetch --quiet origin "$GOLDEN_BRANCH"
-            git checkout --quiet -B "$GOLDEN_BRANCH" FETCH_HEAD
-          elif DEF=$(git symbolic-ref -q --short refs/remotes/origin/HEAD); then
-            git checkout --quiet -B "$GOLDEN_BRANCH" "$DEF"
-          else
-            git checkout --quiet --orphan "$GOLDEN_BRANCH"
-          fi
-          N=$( (ls -d tests/core_golden/*/ 2>/dev/null || true) | wc -l)
-          if [ "$N" -ge "$GOLDEN_MAX_DAYS" ]; then echo "::notice::golden already has $N days (>= $GOLDEN_MAX_DAYS) - nothing to do, remove this step"; exit 0; fi
-          cd "$GITHUB_WORKSPACE"
           python - "$G/raw.json" <<'PY'
           # Phase A (python ของ pipeline เอง): อ่านราคาแบบเดียวกับ 3_calculate_rs.py → JSON กลาง (ไม่ push)
           import json, os, sys
@@ -822,7 +810,6 @@ jobs:
                 f"max|ΔRS_Raw|={max_diff:.3g} rating_mismatch={len(rating_mismatch)}")
           PY
           AS_OF=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['as_of'])" "$G/raw.json")
-          if [ -d "$TS/tests/core_golden/$AS_OF" ]; then echo "::notice::golden $AS_OF already captured"; exit 0; fi
           { echo "# python $(python -c 'import platform; print(platform.python_version())')"; pip freeze; } > "$G/env.txt"
           PANDAS_VER=$(python -c "import pandas; print(pandas.__version__)")
           NUMPY_VER=$(python -c "import numpy; print(numpy.__version__)")
@@ -830,7 +817,7 @@ jobs:
           "$G/venv/bin/pip" install --quiet "pandas==$PANDAS_VER" "numpy==$NUMPY_VER" pyarrow
           META=$(printf '{"run_id":"%s","run_attempt":"%s","data_engine_sha":"%s","pandas":"%s","numpy":"%s"}' \
             "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$PANDAS_VER" "$NUMPY_VER")
-          "$G/venv/bin/python" - "$G/raw.json" "$TS/tests/core_golden/$AS_OF" "$G/env.txt" "$META" <<'PY'
+          "$G/venv/bin/python" - "$G/raw.json" "$G/out/$AS_OF" "$G/env.txt" "$META" <<'PY'
           # Phase B (venv แยกที่มี pyarrow — ไม่ติดตั้ง pyarrow ลง python ของ pipeline เพราะ pandas 3
           # ใช้ pyarrow เป็น string dtype อัตโนมัติถ้ามี): JSON กลาง → ไฟล์ golden 4 ไฟล์ + meta.json
           import csv, json, sys
@@ -864,11 +851,16 @@ jobs:
           (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
           print(json.dumps(meta, ensure_ascii=False))
           PY
-          du -sh "$TS/tests/core_golden/$AS_OF"
-          cd "$TS"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "tests/core_golden/$AS_OF"
-          git commit --quiet -m "golden: core RS $AS_OF (data_engine run $GITHUB_RUN_ID)"
-          for i in 1 2 3; do git push --quiet origin "$GOLDEN_BRANCH" && break; sleep 15; done
-          echo "::notice::golden $AS_OF pushed to trading-stack $GOLDEN_BRANCH"
+          du -sh "$G/out/$AS_OF"
+          echo "as_of=$AS_OF" >> "$GITHUB_OUTPUT"
+          echo "dir=$G/out" >> "$GITHUB_OUTPUT"
+
+      - name: Upload lekkung-core RS golden artifact
+        if: always() && steps.golden.outputs.as_of != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: core-rs-golden-${{ steps.golden.outputs.as_of }}
+          path: ${{ steps.golden.outputs.dir }}
+          retention-days: 14
+          if-no-files-found: error
