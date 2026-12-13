@@ -718,3 +718,157 @@ jobs:
         # · exit 1 เมื่อมีข้อใดไม่ผ่าน → job แดง
         if: always()
         run: python scripts/health_check.py --run-start "$RUN_START" ${{ steps.run_pipeline.outputs.non_trading == 'true' && '--non-trading-day' || '' }}
+
+      - name: Capture lekkung-core RS golden (temporary, 3 trading days)
+        # Pilot RS ranking สเปกข้อ 2 (ชั่วคราว: ครบ GOLDEN_MAX_DAYS วันแล้ว step นี้ไม่ทำอะไร → ถอดออกด้วย PR)
+        # เก็บ input + output ของ RS รอบนี้เป็น golden ของ lekkung-core: closes.parquet, exclude.txt,
+        # expected_rs.csv, env.txt (+ meta.json) → push เข้า branch golden/core-rs ของ lekkung-ai/trading-stack
+        # (private · ไม่เคย push main · ไม่ push ราคาดิบ / zip) · อยู่ท้าย job หลัง push stockdesk และ health check
+        # จึงไม่หน่วงการขึ้นเว็บ · continue-on-error: พังหรือไม่มี GOLDEN_WRITE_TOKEN = ไม่กระทบรอบ daily
+        # pyarrow ติดตั้งใน venv แยก ($RUNNER_TEMP) ไม่ลง python ของ pipeline
+        if: >-
+          always() && steps.run_pipeline.outputs.non_trading != 'true'
+          && steps.price_gate.outcome == 'success' && steps.push_stockdesk.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GOLDEN_WRITE_TOKEN: ${{ secrets.GOLDEN_WRITE_TOKEN }}
+          GOLDEN_MAX_DAYS: '3'
+          GOLDEN_BRANCH: golden/core-rs
+        run: |
+          set -euo pipefail
+          if [ -z "${GOLDEN_WRITE_TOKEN}" ]; then echo "::warning::GOLDEN_WRITE_TOKEN not set - golden not captured"; exit 0; fi
+          G="$RUNNER_TEMP/golden"; mkdir -p "$G"
+          TS="$RUNNER_TEMP/trading-stack"
+          git clone --quiet --no-checkout "https://x-access-token:${GOLDEN_WRITE_TOKEN}@github.com/lekkung-ai/trading-stack.git" "$TS"
+          cd "$TS"
+          if git ls-remote --exit-code --heads origin "$GOLDEN_BRANCH" >/dev/null 2>&1; then
+            git fetch --quiet origin "$GOLDEN_BRANCH"
+            git checkout --quiet -B "$GOLDEN_BRANCH" FETCH_HEAD
+          elif DEF=$(git symbolic-ref -q --short refs/remotes/origin/HEAD); then
+            git checkout --quiet -B "$GOLDEN_BRANCH" "$DEF"
+          else
+            git checkout --quiet --orphan "$GOLDEN_BRANCH"
+          fi
+          N=$( (ls -d tests/core_golden/*/ 2>/dev/null || true) | wc -l)
+          if [ "$N" -ge "$GOLDEN_MAX_DAYS" ]; then echo "::notice::golden already has $N days (>= $GOLDEN_MAX_DAYS) - nothing to do, remove this step"; exit 0; fi
+          cd "$GITHUB_WORKSPACE"
+          python - "$G/raw.json" <<'PY'
+          # Phase A (python ของ pipeline เอง): อ่านราคาแบบเดียวกับ 3_calculate_rs.py → JSON กลาง (ไม่ push)
+          import json, os, sys
+          from pathlib import Path
+          import pandas as pd
+          sys.path.insert(0, os.getcwd())
+          from config import HISTORY_DIR, RS_FILE
+          from tools.core.rs_score import load_close_series, rs_raw, rs_ratings
+          from tools.scanner.utils import iter_stock_files, load_fund_tickers
+
+          series, dates_of = {}, {}
+          for fp in iter_stock_files(HISTORY_DIR):
+              try:
+                  s = load_close_series(fp)          # ค่าเดียวกับที่ 3_calculate_rs ส่งเข้า rs_raw
+              except Exception:
+                  continue
+              series[fp.stem] = s
+              dates = None
+              try:                                   # วันที่ของแต่ละแท่ง (ไว้ใช้กับ rs_rating_history ภายหลัง)
+                  raw = pd.read_csv(fp, index_col=0)
+                  if "Close" in raw.columns:
+                      c = pd.to_numeric(raw["Close"], errors="coerce")
+                      idx = [str(d)[:10] for d in raw.index[c.notna().to_numpy()]]
+                      if len(idx) == len(s):
+                          dates = idx
+              except Exception:
+                  pass
+              dates_of[fp.stem] = dates
+
+          funds = load_fund_tickers()
+          exclude = sorted(t for t in series if t.upper() in funds)
+
+          ref = pd.read_csv(RS_FILE)
+          expected = []
+          for r in ref.itertuples(index=False):
+              raw_v = getattr(r, "RS_Raw", None)
+              rat = getattr(r, "RS_Rating", None)
+              expected.append({"Ticker": str(r.Ticker),
+                               "RS_Raw": None if pd.isna(raw_v) else float(raw_v),
+                               "RS_Rating": None if pd.isna(rat) else int(rat)})
+
+          # self-check: คำนวณซ้ำจาก series ที่เก็บ ต้องได้เท่ารอบนี้
+          raws = {t: rs_raw(s) for t, s in series.items()}
+          raws = {t: v for t, v in raws.items() if v is not None}
+          rs = pd.Series(raws)
+          mine = rs_ratings(rs, pd.Series([t.upper() in funds for t in rs.index], index=rs.index))
+          exp_raw = {e["Ticker"]: e["RS_Raw"] for e in expected}
+          exp_rat = {e["Ticker"]: e["RS_Rating"] for e in expected}
+          max_diff = max((abs(raws[t] - v) for t, v in exp_raw.items() if v is not None and t in raws), default=0.0)
+          rating_mismatch = sorted(t for t in exp_rat if (None if pd.isna(mine.get(t)) else int(mine.get(t))) != exp_rat[t]) \
+              if set(exp_rat) == set(raws) else ["ticker set differs"]
+          last = [d[-1] for d in dates_of.values() if d]
+          st = {}
+          try:
+              st = json.load(open("data/results/run_status.json", encoding="utf-8"))
+          except (OSError, ValueError):
+              pass
+          as_of = st.get("reference_date") or (max(last) if last else None)
+          out = {"as_of": as_of,
+                 "series": {t: {"close": [float(x) for x in s.tolist()], "dates": dates_of[t]} for t, s in series.items()},
+                 "exclude": exclude, "expected": expected,
+                 "selfcheck": {"n_series": len(series), "n_scored": len(raws), "n_expected": len(expected),
+                               "rs_raw_max_abs_diff": max_diff, "rs_rating_mismatch": rating_mismatch[:20],
+                               "ok": max_diff <= 1e-12 and not rating_mismatch}}
+          Path(sys.argv[1]).write_text(json.dumps(out), encoding="utf-8")
+          print(f"as_of={as_of} series={len(series)} scored={len(raws)} expected={len(expected)} "
+                f"max|ΔRS_Raw|={max_diff:.3g} rating_mismatch={len(rating_mismatch)}")
+          PY
+          AS_OF=$(python -c "import json,sys; print(json.load(open(sys.argv[1]))['as_of'])" "$G/raw.json")
+          if [ -d "$TS/tests/core_golden/$AS_OF" ]; then echo "::notice::golden $AS_OF already captured"; exit 0; fi
+          { echo "# python $(python -c 'import platform; print(platform.python_version())')"; pip freeze; } > "$G/env.txt"
+          PANDAS_VER=$(python -c "import pandas; print(pandas.__version__)")
+          NUMPY_VER=$(python -c "import numpy; print(numpy.__version__)")
+          python -m venv "$G/venv"
+          "$G/venv/bin/pip" install --quiet "pandas==$PANDAS_VER" "numpy==$NUMPY_VER" pyarrow
+          META=$(printf '{"run_id":"%s","run_attempt":"%s","data_engine_sha":"%s","pandas":"%s","numpy":"%s"}' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$PANDAS_VER" "$NUMPY_VER")
+          "$G/venv/bin/python" - "$G/raw.json" "$TS/tests/core_golden/$AS_OF" "$G/env.txt" "$META" <<'PY'
+          # Phase B (venv แยกที่มี pyarrow — ไม่ติดตั้ง pyarrow ลง python ของ pipeline เพราะ pandas 3
+          # ใช้ pyarrow เป็น string dtype อัตโนมัติถ้ามี): JSON กลาง → ไฟล์ golden 4 ไฟล์ + meta.json
+          import csv, json, sys
+          from pathlib import Path
+          import pandas as pd
+          src, out_dir, env_txt, meta_extra = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), json.loads(sys.argv[4])
+          d = json.loads(src.read_text(encoding="utf-8"))
+          out_dir.mkdir(parents=True, exist_ok=True)
+          rows_t, rows_i, rows_d, rows_c = [], [], [], []
+          for t, s in d["series"].items():
+              n = len(s["close"])
+              rows_t += [t] * n
+              rows_i += list(range(n))
+              rows_d += s["dates"] if s["dates"] else [None] * n
+              rows_c += s["close"]
+          df = pd.DataFrame({"ticker": pd.Series(rows_t, dtype="string"), "seq": pd.Series(rows_i, dtype="int32"),
+                             "date": pd.to_datetime(pd.Series(rows_d), errors="coerce").dt.date,
+                             "close": pd.Series(rows_c, dtype="float64")})
+          df.to_parquet(out_dir / "closes.parquet", index=False, compression="zstd")
+          back = pd.read_parquet(out_dir / "closes.parquet")
+          assert back["close"].equals(df["close"]), "parquet round-trip changed close values"
+          (out_dir / "exclude.txt").write_text("".join(t + "\n" for t in d["exclude"]), encoding="utf-8")
+          with open(out_dir / "expected_rs.csv", "w", newline="", encoding="utf-8") as f:
+              w = csv.writer(f)
+              w.writerow(["Ticker", "RS_Raw", "RS_Rating"])
+              for e in d["expected"]:
+                  w.writerow([e["Ticker"], "" if e["RS_Raw"] is None else repr(e["RS_Raw"]),
+                              "" if e["RS_Rating"] is None else e["RS_Rating"]])
+          (out_dir / "env.txt").write_text(env_txt.read_text(encoding="utf-8"), encoding="utf-8")
+          meta = {"as_of": d["as_of"], "selfcheck": d["selfcheck"], "rows": len(df), **meta_extra}
+          (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps(meta, ensure_ascii=False))
+          PY
+          du -sh "$TS/tests/core_golden/$AS_OF"
+          cd "$TS"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "tests/core_golden/$AS_OF"
+          git commit --quiet -m "golden: core RS $AS_OF (data_engine run $GITHUB_RUN_ID)"
+          for i in 1 2 3; do git push --quiet origin "$GOLDEN_BRANCH" && break; sleep 15; done
+          echo "::notice::golden $AS_OF pushed to trading-stack $GOLDEN_BRANCH"
