@@ -1,5 +1,5 @@
-pandas
-numpy
+pandas==3.1.2  # ปักตาม CI 2026-12-11 (golden ของ lekkung-core) · อัปเกรดต้องรัน golden test ก่อน
+numpy==2.5.5   # ปักตาม CI 2026-12-11 (golden ของ lekkung-core) · อัปเกรดต้องรัน golden test ก่อน
 requests
 beautifulsoup4
 yfinance==1.7.0
