@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lekkung-core"
+dynamic = ["version"]
+description = "Shared core for Thai stock tools: RS Rating (IBD-proxy) and group rank"
+readme = "README.md"
+requires-python = ">=3.12"
+# ช่วงกว้าง: ผู้ใช้ (data_engine, group-rotation) ปักเวอร์ชันเอง · ห้ามใส่ dependency ที่ใช้ network
+dependencies = ["pandas>=2.2", "numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.dynamic]
+version = {attr = "lekkung_core.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
