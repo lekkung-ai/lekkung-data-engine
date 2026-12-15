@@ -265,6 +265,20 @@ def history_days(ticker: str) -> int | None:
         return None
 
 
+def confirmed_fields(ms_row: dict | None) -> dict:
+    """ฟิลด์ Stage ยืนยันของ combined.json จากแถว market_stage (Stage_Confirmed / Stage_Pending / Stage_Pending_Days)
+    → stage_confirmed / stage_pending / stage_pending_days · ไม่มีแถวหรือไม่มีฟิลด์ = null (ไม่คำนวณเอง · สูตรอยู่ที่ stage_core.py)"""
+    r = ms_row or {}
+
+    def s(v):
+        return v if isinstance(v, str) and v.strip() else None
+
+    days = r.get("Stage_Pending_Days")
+    days = int(days) if isinstance(days, (int, float)) and not isinstance(days, bool) and days == days else None
+    return {"stage_confirmed": s(r.get("Stage_Confirmed")), "stage_pending": s(r.get("Stage_Pending")),
+            "stage_pending_days": days}
+
+
 def build_combined(individual: dict[str, list[dict]], growth_map: dict[str, dict]) -> list[dict]:
     """
     รวมผลทุก scan เป็นตารางเดียวต่อ 1 ticker (สำหรับหน้า Scanner 'ทั้งหมด')
@@ -288,6 +302,9 @@ def build_combined(individual: dict[str, list[dict]], growth_map: dict[str, dict
     )
 
     stage_map = {r["Ticker"]: r["Stage"] for r in individual.get("market_stage", [])}
+    # Stage ยืนยัน (แบบ D · stage_core.py) จาก market_stage.json · เพิ่มเป็นฟิลด์ใหม่ ไม่เขียนทับ "stage" (ค่าดิบ)
+    # ไฟล์ที่ยังไม่มีฟิลด์ → ไม่มีคีย์ในแผนที่ → stage_confirmed = null และ combo ใช้ค่าดิบเหมือนเดิม
+    stage_ms = {r["Ticker"]: r for r in individual.get("market_stage", [])}
     price_map_stage = {r["Ticker"]: r["Price"] for r in individual.get("market_stage", [])}
     price_map_sepa = {r["Ticker"]: r["Price"] for r in individual.get("sepa", [])}
     price_map_kell = {r["Ticker"]: r["Price"] for r in individual.get("oliver_kell", [])}
@@ -304,8 +321,10 @@ def build_combined(individual: dict[str, list[dict]], growth_map: dict[str, dict
     combined = []
     for ticker in sorted(universe):
         stage = stage_map.get(ticker)
+        confirmed = confirmed_fields(stage_ms.get(ticker))
         # pine_stages ใช้ชื่อ Bull / S.Bull แทน "Stage 2" แบบ Weinstein/Wyckoff
-        is_uptrend = stage in ("Bull", "S.Bull")
+        # combo_score นับขาขึ้นจาก Stage ยืนยัน (ไม่มีค่ายืนยัน = ค่าดิบ) — ดิบเพิ่งเป็น Bull ยังไม่ยืนยัน D+10 −1.54% vs ยืนยัน +0.21%
+        is_uptrend = (confirmed["stage_confirmed"] or stage) in ("Bull", "S.Bull")
 
         price = (
             price_map_stage.get(ticker)
@@ -331,6 +350,7 @@ def build_combined(individual: dict[str, list[dict]], growth_map: dict[str, dict
             "oneil": ticker in oneil_set,
             "weinstein": ticker in weinstein_set,
             "stage": stage,
+            **confirmed,
             "rs_score": rs_map.get(ticker),
             "RS_Raw": rs_raw_map.get(ticker),
             "Is_Fund": str(ticker).upper() in fund_tickers,

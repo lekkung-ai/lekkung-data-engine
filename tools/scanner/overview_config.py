@@ -67,7 +67,7 @@ SCANNER_FILES = {
     "kell": "oliver_kell.json",
     "breakout": "breakout.json",
     "dual": "combined.json",          # แถวที่ sepa และ kell เป็น true
-    "stage2": "market_stage.json",    # Stage = S.Bull หรือ Bull
+    "stage2": "market_stage.json",    # Stage ยืนยัน (Stage_Confirmed · ไม่มี = Stage ดิบ) = S.Bull หรือ Bull
 }
 
 # ── ประโยคไฟสัญญาณ (template ตายตัว ไม่ใช้ AI) · ตัวแปร: {set_chg} {ma50} {ma200} {stage} {stage_th}

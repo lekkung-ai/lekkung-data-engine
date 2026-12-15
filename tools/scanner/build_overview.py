@@ -302,8 +302,8 @@ def scan_count(key: str, d) -> int:
     rows = rows_of(d)
     if key == "dual":
         return sum(bool(r.get("sepa")) and bool(r.get("kell")) for r in rows)
-    if key == "stage2":
-        return sum(r.get("Stage") in ("S.Bull", "Bull") for r in rows)
+    if key == "stage2":  # Stage ยืนยัน (แบบ D) · แถวที่ยังไม่มีฟิลด์ = Stage ดิบ (เหมือนผู้นำด้านล่าง)
+        return sum((r.get("Stage_Confirmed") or r.get("Stage")) in ("S.Bull", "Bull") for r in rows)
     return len(rows)
 
 

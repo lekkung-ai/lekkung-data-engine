@@ -105,3 +105,29 @@ def test_main_writes_excluded_field(tmp_path, monkeypatch):
     assert out["generated_at"]
     assert [r["ticker"] for r in out["data"]] == ["PTT"]
     assert out["excluded_not_in_universe"]["tickers"] == [{"ticker": "THRE", "reason": conv.NOT_IN_UNIVERSE_REASON}]
+
+
+def _individual(ms_rows):
+    return {"market_stage": ms_rows, "rs_ranking": [], "weinstein": []}
+
+
+def test_combined_adds_confirmed_stage_and_keeps_raw(monkeypatch):
+    """combined.json: stage = ดิบเดิม · stage_confirmed / stage_pending / stage_pending_days จาก market_stage
+    · combo_score นับขาขึ้นจาก Stage ยืนยัน (ไม่มีค่ายืนยัน = ดิบ)"""
+    conv = _conv()
+    monkeypatch.setattr(conv, "load_fund_tickers", lambda: set())
+    monkeypatch.setattr(conv, "history_days", lambda t: 500)
+    ms = [{"Ticker": "OR", "Price": 12.45, "Stage": "S.Bull", "Stage_Confirmed": "Warning",
+           "Stage_Pending": "S.Bull", "Stage_Pending_Days": 1},
+          {"Ticker": "UP", "Price": 5.0, "Stage": "Warning", "Stage_Confirmed": "Bull",
+           "Stage_Pending": None, "Stage_Pending_Days": None},
+          {"Ticker": "OLD", "Price": 3.0, "Stage": "Bull"}]          # ไฟล์เก่าไม่มีฟิลด์
+    rows = {r["ticker"]: r for r in conv.build_combined(_individual(ms), {})}
+    assert rows["OR"]["stage"] == "S.Bull" and rows["OR"]["stage_confirmed"] == "Warning"
+    assert rows["OR"]["stage_pending"] == "S.Bull" and rows["OR"]["stage_pending_days"] == 1
+    assert rows["OR"]["combo_score"] == 0                            # ดิบขึ้นแต่ยังไม่ยืนยัน → ไม่ได้คะแนน
+    assert rows["UP"]["stage"] == "Warning" and rows["UP"]["combo_score"] == 1
+    assert rows["UP"]["stage_pending"] is None and rows["UP"]["stage_pending_days"] is None
+    assert rows["OLD"]["stage_confirmed"] is None and rows["OLD"]["combo_score"] == 1   # ไม่มีค่ายืนยัน = ดิบ
+    assert list(rows["OR"])[:10] == ["ticker", "price", "sepa", "kell", "breakout", "lekkung", "oneil",
+                                     "weinstein", "stage", "stage_confirmed"]

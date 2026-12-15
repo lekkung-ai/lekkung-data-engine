@@ -337,3 +337,12 @@ def test_leaders_use_confirmed_stage_with_raw_fallback(tmp_path):
     out = B.build(hist, hist / "SET_INDEX.csv", today, sd, sector_map=sd / "data" / "scans" / "sector_map.json",
                   log=lambda *_: None)
     assert [r["t"] for r in out["leaders"]["rows"]] == ["E0", "LEAD"]
+
+
+def test_stage2_count_uses_confirmed_stage_with_raw_fallback():
+    """Stage 2 ใน scanner Δ นับจาก Stage_Confirmed · แถวไม่มีฟิลด์ = Stage ดิบ"""
+    rows = [{"Ticker": "A", "Stage": "S.Bull"},                                # ไม่มีฟิลด์ → ดิบ นับ
+            {"Ticker": "B", "Stage": "S.Bull", "Stage_Confirmed": "Warning"},  # ดิบขึ้นแต่ยังไม่ยืนยัน → ไม่นับ
+            {"Ticker": "C", "Stage": "Warning", "Stage_Confirmed": "Bull"},    # ยืนยันขาขึ้นอยู่ → นับ
+            {"Ticker": "D", "Stage": "Bear", "Stage_Confirmed": "Bear"}]
+    assert B.scan_count("stage2", rows) == 2
