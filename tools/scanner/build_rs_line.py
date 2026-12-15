@@ -1,6 +1,7 @@
 """RS line รายหุ้นสำหรับกราฟหน้าหุ้นของ stockdesk → data/results/output/rs_line.json
 
 RS line = ราคาปิดหุ้น ÷ SET_INDEX ปิด (วันทำการเดียวกัน · วันที่ดัชนีไม่มีข้อมูล → ข้าม) + เส้นเฉลี่ย 30 วัน
+วันที่หุ้นไม่มีการซื้อขาย (Volume ≤ 0 เช่นพัก SP · ราคาแช่แข็งแต่ SET ขยับ) → ไม่มีจุดบนเส้น (ตัดก่อนคิด · MA30 นับเฉพาะวันที่มีซื้อขาย)
 สูตรอยู่ที่ tools/core/rs_line.py (rs_line_same_day · rs_ma) · อ่านราคาแบบเดียวกับ scan_rs7.read_stock
 ช่วงวัน = 1 ปีปฏิทินย้อนจากวันล่าสุดของดัชนี · MA30 คิดก่อนตัดช่วง
 
@@ -76,6 +77,11 @@ def series_for(close: pd.Series, index_close: pd.Series, dates: pd.DatetimeIndex
     return {"e": e, "rs": [_int(v, e) for v in rs_v], "ma": [_int(v, e) for v in ma_v]}
 
 
+def traded_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """เฉพาะแถวที่มีการซื้อขาย (Volume > 0) — วันพัก SP / ไม่มีคนซื้อขาย ราคาแช่แข็งจะทำให้เส้น RS ขยับหลอกตาม SET"""
+    return df[pd.to_numeric(df["Volume"], errors="coerce") > 0]
+
+
 def build(history_dir: Path, set_index_file: Path) -> dict:
     out = {"generated_at": datetime.now(BKK).isoformat(timespec="seconds"), "as_of": None,
            "range": f"{RANGE_YEARS}y", "ma_window": rsl.RS_MA_WINDOW, "format": FORMAT,
@@ -101,6 +107,9 @@ def build(history_dir: Path, set_index_file: Path) -> dict:
         try:
             df, _ = read_stock(fp)
             if df is None or df.empty:
+                continue
+            df = traded_rows(df)
+            if df.empty:
                 continue
             s = series_for(df["Close"], idx, dates)
             if s is not None:

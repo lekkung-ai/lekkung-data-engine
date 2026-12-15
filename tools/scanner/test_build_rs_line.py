@@ -87,3 +87,26 @@ def test_missing_index_file_gives_empty_file_and_exit_0(tmp_path):
     assert rc == 0
     d = json.loads(outp.read_text(encoding="utf-8"))
     assert d["tickers"] == {} and d["generated_at"] and d["warnings"] and d["format"] == 2
+
+
+def test_no_trading_days_have_no_point(tmp_path):
+    """วันที่ Volume ≤ 0 (พัก SP · ราคาแช่แข็ง) → ไม่มีจุดบนเส้น · MA30 นับเฉพาะวันที่มีซื้อขาย"""
+    dates = pd.bdate_range("2025-06-02", "2026-12-09")
+    idx = np.linspace(1300, 1500, len(dates))
+    _csv(tmp_path / "SET_INDEX.csv", dates, idx)
+    px = np.linspace(10, 30, len(dates))
+    vol = np.full(len(dates), 1000)
+    sp = slice(len(dates) - 20, len(dates) - 10)       # พัก 10 วัน
+    px[sp] = px[len(dates) - 21]
+    vol[sp] = 0
+    pd.DataFrame({"Date": [d.strftime("%Y-%m-%d") for d in dates], "Open": px, "High": px, "Low": px,
+                  "Close": px, "Volume": vol}).to_csv(tmp_path / "SPX.csv", index=False)
+    out = brl.build(tmp_path, tmp_path / "SET_INDEX.csv")
+    s, ds = out["tickers"]["SPX"], out["dates"]
+    sp_days = {d.strftime("%Y-%m-%d") for d in dates[sp]}
+    assert all(s["rs"][i] is None and s["ma"][i] is None for i, d in enumerate(ds) if d in sp_days)
+    assert s["rs"][-1] is not None
+    f = 10 ** -s["e"]
+    traded = [i for i in range(len(dates)) if vol[i] > 0]
+    want_ma = np.mean([px[i] / idx[i] for i in traded[-30:]])
+    assert abs(s["ma"][-1] * f - want_ma) / want_ma < 1e-3
