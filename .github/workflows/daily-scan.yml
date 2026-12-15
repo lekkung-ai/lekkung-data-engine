@@ -417,6 +417,27 @@ jobs:
         timeout-minutes: 10
         run: python -X utf8 tools/scanner/build_rs_line.py
 
+      - name: Setup Node 22 (index impact snapshot · strip-types)
+        if: steps.run_pipeline.outputs.non_trading != 'true'
+        continue-on-error: true
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Index impact snapshot (index_impact.json)
+        if: steps.run_pipeline.outputs.non_trading != 'true'
+        # SET100 impact + แรงซื้อขายตามประเภทนักลงทุน หลังตลาดปิด → data/results/output/index_impact.json (schema format 1 ·
+        # ผู้อ่าน group-rotation) · สูตร / การดึงอยู่ที่ stockdesk lib/indexImpact.ts + lib/investorType.ts ตัวเดียวกับ
+        # /api/index-impact (ไม่มีสูตรซ้ำใน Python) · Node 22 โหลด .ts ตรงด้วย --experimental-strip-types (ไม่ต้อง npm install)
+        # เทียบ set_close กับ SET_INDEX.csv ของรอบนี้ · วันหยุด → ไม่เขียนไฟล์ (stockdesk เก็บไฟล์เดิม · ไม่มี history)
+        # step Copy JSON (cp *.json) พาไป stockdesk data/scans · Post-process เก็บ history (index_impact ใน HISTORY_ALLOWLIST)
+        # สคริปต์ exit 0 เสมอ + continue-on-error → job ไม่แดง · Node 20 สำหรับ type-check ตั้งใหม่ใน step ด้านล่าง
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          node --experimental-strip-types stockdesk_repo/scripts/save-index-impact.mjs \
+            --out data/results/output/index_impact.json --set-index-csv data/history/SET_INDEX.csv
+
       - name: Copy JSON to stockdesk
         if: steps.run_pipeline.outputs.non_trading != 'true'
         run: |
@@ -450,8 +471,9 @@ jobs:
           #   rs7_hits luk_hits → report_card_events / build_rs7_bear_leaders
           #   combined → build_overview (scanner Δ dual, วันก่อนหน้า) — เก็บ 10 วันทำการ (retention ด้านล่าง)
           #   nvdr → download_nvdr.py (5-day, อ่าน 10 วัน) — เก็บ 20 วันทำการ
+          #   index_impact → group-rotation (ย้อนหลัง impact รายหุ้น/กลุ่ม + investor type · schema format 1)
           # (r59/r246 เขียนลงโฟลเดอร์วันเองโดย stockdesk scripts/save_sec_from_news.py (news-fetch.yml)) · ไฟล์ใหม่ใน output/ ไม่ถูกเก็บจนกว่าจะเพิ่มชื่อที่นี่
-          HISTORY_ALLOWLIST="sepa oliver_kell breakout oneil lekkung lekkung_daytrade ppbp market_stage weinstein rs_ranking topmover_ranking breadth universe_changes rs7_hits luk_hits combined nvdr"
+          HISTORY_ALLOWLIST="sepa oliver_kell breakout oneil lekkung lekkung_daytrade ppbp market_stage weinstein rs_ranking topmover_ranking breadth universe_changes rs7_hits luk_hits combined nvdr index_impact"
           mkdir -p stockdesk_repo/data/history/$DATESTAMP
           for f in $HISTORY_ALLOWLIST; do
             if [ -f "data/results/output/$f.json" ]; then
