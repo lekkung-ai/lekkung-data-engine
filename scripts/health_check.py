@@ -64,6 +64,13 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
   H17 (WARN) รายการวันหยุด SET 2 ชุดต้องตรงกัน: tools/core/set_holidays.py (_HOLIDAYS + SPECIAL) กับ stockdesk
       lib/setHolidays.ts (HOLIDAYS + SPECIAL · อ่านเป็นข้อความ ไม่รัน node) → ต่างกัน = WARN บอกวันที่ขาด/เกินใน .ts
       · อ่าน/แยกไฟล์ .ts ไม่ได้ = WARN บอกเหตุ (ไม่ทำให้ job แดง)
+  H18 (WARN) หุ้นใน universe รอบนี้ (data/results/active_symbols.csv) ที่ยังซื้อขายบน TradingView (Source tv / grace)
+      และอยู่ใน sector_map.json แต่ไม่อยู่ใน combined.json → WARN พร้อมรายชื่อ + ขั้นที่หลุด (ดาวน์โหลด Yahoo ไม่ได้และไม่มี
+      ไฟล์เดิม · ไฟล์ราคาค้าง · ประวัติสั้น · ไม่ทราบ) · แสดงรายชื่อแต่ไม่เตือน: ไม่อยู่ใน sector_map (VAYU1 / HAPPY26 ฯลฯ
+      ที่ตัดประจำ) และมาจาก sector_map อย่างเดียว (ไม่อยู่ใน TradingView = พัก / ไม่มีการซื้อขาย) · กองทุน/REIT
+      (is_fund_ticker) ไม่นับ · ข้ามวันตลาดไม่เปิด · ไม่มีไฟล์ = WARN
+      (2026-12-11..17: CLV (เดิม KOOL) หายจากทุกสแกน 5 รอบโดยไม่มีข้อไหนเตือน — Yahoo ยังไม่ย้ายประวัติมาชื่อใหม่ ·
+      แก้ด้วย data/scans/ticker_renames.json + tools/core/ticker_renames.py)
 
 วันที่ตลาดไม่เปิด (--non-trading-day = run_all.py ข้ามทั้งรอบ "NON_TRADING_DAY"): ไม่มีอะไรถูก
 copy / push ในรอบนั้น → ข้อที่เทียบกับ "run นี้" (H3 generated_at ของ run นี้, H4 combined.json เทียบ
@@ -620,6 +627,75 @@ def check_h14_weekday_skip(today: date) -> List[Result]:
     return [("H14", "NON_TRADING_DAY on a weekday is a listed SET holiday", WARN, msg)]
 
 
+# H18 — universe รอบนี้ (1_get_symbols.py) / หุ้นประวัติสั้น (2_download_history.py)
+SYMBOLS_CSV = RESULTS_DIR / "active_symbols.csv"
+SHORT_HISTORY_JSON = RESULTS_DIR / "short_history.json"
+H18_TRADING_SOURCES = ("tv", "grace", "listed")
+
+
+def _read_sources(path: Path) -> Optional[Dict[str, str]]:
+    """active_symbols.csv → {ticker: Source} (ไม่มีคอลัมน์ Source = "listed") · อ่านไม่ได้ = None"""
+    import csv
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            return {str(r.get("Ticker") or "").strip().upper(): str(r.get("Source") or "listed").strip()
+                    for r in csv.DictReader(f) if r.get("Ticker")}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def why_missing(ticker: str, history_dir: Path, dropped: set, short: Dict[str, Any], ref: Optional[date]) -> str:
+    """ขั้นที่หุ้นตัวนี้น่าจะหลุด (อ่านจากไฟล์ของรอบนี้เท่านั้น)"""
+    from tools.scanner.utils import last_traded_date
+    if ticker in dropped:
+        return "ดาวน์โหลด Yahoo ไม่ได้ + ไม่มีไฟล์เดิม (เปลี่ยนชื่อ? → data/scans/ticker_renames.json)"
+    if ticker in short:
+        return f"ประวัติสั้น {short[ticker]} แถว"
+    path = history_dir / f"{ticker}.csv"
+    if not path.exists():
+        return "ไม่มีไฟล์ราคา"
+    last = last_traded_date(path)
+    if last is None:
+        return "ไฟล์ราคาไม่มีแถว Volume > 0"
+    if ref is not None and busdays(last, ref) > 0:
+        return f"ไฟล์ราคาค้าง (ซื้อขายล่าสุด {last})"
+    return "ไม่ทราบ (มีไฟล์สด แต่ไม่อยู่ในผลสแกน)"
+
+
+def check_h18(git: Git, symbols_file: Path, freshness_file: Path, short_file: Path, history_dir: Path,
+              ref: Optional[date]) -> List[Result]:
+    title = "universe tickers (on TradingView + in sector_map) all in combined.json"
+    sources = _read_sources(symbols_file)
+    if not sources:
+        return [("H18", title, WARN, f"{symbols_file.name} not found / not readable - cannot check")]
+    raw = git.read(f"{SCANS}/combined.json")
+    if raw is None:
+        return [("H18", title, WARN, "combined.json not found - cannot check")]
+    combined = {str(r.get("ticker", "")).upper() for r in _combined_rows(raw)}
+    sm_raw = git.read(f"{SCANS}/sector_map.json")
+    try:
+        t2s = (json.loads(sm_raw) if sm_raw else {}).get("ticker_to_sector", {})
+    except ValueError:
+        t2s = {}
+    missing = sorted(t for t in sources if t not in combined and not is_fund_ticker(t, t2s))
+    try:
+        dropped = {str(t).upper() for t in (json.loads(freshness_file.read_text(encoding="utf-8")).get("dropped_tickers") or [])}
+    except Exception:  # noqa: BLE001
+        dropped = set()
+    try:
+        short = {str(k).upper(): v for k, v in (json.loads(short_file.read_text(encoding="utf-8")).get("tickers") or {}).items()}
+    except Exception:  # noqa: BLE001
+        short = {}
+    trading = [t for t in missing if sources[t] in H18_TRADING_SOURCES and t in t2s]
+    unmapped = [t for t in missing if sources[t] in H18_TRADING_SOURCES and t not in t2s]
+    other = [t for t in missing if sources[t] not in H18_TRADING_SOURCES]
+    detail = "; ".join(f"{t} ({sources[t]}): {why_missing(t, history_dir, dropped, short, ref)}" for t in trading)
+    return [("H18", title, WARN if trading else True,
+             f"missing (on TradingView + in sector_map)={detail or 'none'} · on TradingView, not in sector_map (no warn)="
+             f"{unmapped or 'none'} · sector_map only, not on TradingView (no warn)={other or 'none'} · "
+             f"universe={len(sources)} combined={len(combined)}")]
+
+
 # H17 — วันหยุด SET ใน stockdesk (คัดลอกจาก tools/core/set_holidays.py ด้วยมือ)
 SET_HOLIDAYS_TS = "lib/setHolidays.ts"
 
@@ -691,6 +767,10 @@ def main() -> int:
                     help="price_freshness.json written by 2_download_history this run (H14)")
     ap.add_argument("--price-gaps-file", type=Path, default=PRICE_GAPS_JSON,
                     help="price_gaps.json written by 2_download_history this run (H16)")
+    ap.add_argument("--symbols-file", type=Path, default=SYMBOLS_CSV,
+                    help="active_symbols.csv written by 1_get_symbols this run (H18)")
+    ap.add_argument("--short-history-file", type=Path, default=SHORT_HISTORY_JSON,
+                    help="short_history.json written by 2_download_history this run (H18)")
     ap.add_argument("--today", type=date.fromisoformat, default=None,
                     help="วันที่รันตามเวลา Bangkok (default: วันนี้) — ใช้กับการเตือน NON_TRADING_DAY วันธรรมดาที่ไม่ใช่วันหยุด")
     ap.add_argument("--non-trading-day", action="store_true",
@@ -744,6 +824,9 @@ def main() -> int:
     results += check_h14(args.price_freshness_file, args.non_trading_day)
     results += check_h16(args.price_gaps_file, ref)
     results += check_h17(git)
+    if not args.non_trading_day:
+        results += check_h18(git, args.symbols_file, args.price_freshness_file, args.short_history_file,
+                             args.history_dir, ref)
     if args.non_trading_day:
         results += check_h14_weekday_skip(args.today or datetime.now(BANGKOK_TZ).date())
 
