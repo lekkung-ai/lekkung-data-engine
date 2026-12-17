@@ -1,7 +1,7 @@
 """RS line รายหุ้นสำหรับกราฟหน้าหุ้นของ stockdesk → data/results/output/rs_line.json
 
 RS line = ราคาปิดหุ้น ÷ SET_INDEX ปิด (วันทำการเดียวกัน · วันที่ดัชนีไม่มีข้อมูล → ข้าม) + เส้นเฉลี่ย 30 วัน
-วันที่หุ้นไม่มีการซื้อขาย (Volume ≤ 0 เช่นพัก SP · ราคาแช่แข็งแต่ SET ขยับ) → ไม่มีจุดบนเส้น (ตัดก่อนคิด · MA30 นับเฉพาะวันที่มีซื้อขาย)
+วันที่หุ้นไม่มีการซื้อขาย (Volume ≤ 0 และราคาเท่าวันก่อน เช่นพัก SP · ราคาแช่แข็งแต่ SET ขยับ) → ไม่มีจุดบนเส้น (ตัดก่อนคิด · MA30 นับเฉพาะวันที่มีซื้อขาย)
 สูตรอยู่ที่ tools/core/rs_line.py (rs_line_same_day · rs_ma) · อ่านราคาแบบเดียวกับ scan_rs7.read_stock
 ช่วงวัน = 1 ปีปฏิทินย้อนจากวันล่าสุดของดัชนี · MA30 คิดก่อนตัดช่วง
 
@@ -78,8 +78,12 @@ def series_for(close: pd.Series, index_close: pd.Series, dates: pd.DatetimeIndex
 
 
 def traded_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """เฉพาะแถวที่มีการซื้อขาย (Volume > 0) — วันพัก SP / ไม่มีคนซื้อขาย ราคาแช่แข็งจะทำให้เส้น RS ขยับหลอกตาม SET"""
-    return df[pd.to_numeric(df["Volume"], errors="coerce") > 0]
+    """ตัดวันไม่มีซื้อขายจริง = Volume ≤ 0 และ Close เท่าวันก่อนหน้า (พัก SP / ไม่มีคนซื้อขาย ราคาแช่แข็ง
+    ทำให้เส้น RS ขยับหลอกตาม SET) · Volume 0 แต่ราคาขยับ = วอลุ่ม Yahoo ผิด → เก็บไว้"""
+    vol = pd.to_numeric(df["Volume"], errors="coerce")
+    close = pd.to_numeric(df["Close"], errors="coerce")
+    frozen = (vol.fillna(0) <= 0) & (close == close.shift(1))
+    return df[~frozen]
 
 
 def build(history_dir: Path, set_index_file: Path) -> dict:

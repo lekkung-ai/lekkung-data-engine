@@ -90,7 +90,8 @@ def test_missing_index_file_gives_empty_file_and_exit_0(tmp_path):
 
 
 def test_no_trading_days_have_no_point(tmp_path):
-    """วันที่ Volume ≤ 0 (พัก SP · ราคาแช่แข็ง) → ไม่มีจุดบนเส้น · MA30 นับเฉพาะวันที่มีซื้อขาย"""
+    """วันที่ Volume ≤ 0 และราคาเท่าวันก่อน (พัก SP · ราคาแช่แข็ง) → ไม่มีจุดบนเส้น · MA30 นับเฉพาะวันที่มีซื้อขาย
+    Volume 0 แต่ราคาขยับ (วอลุ่ม Yahoo ผิด) → ยังมีจุด"""
     dates = pd.bdate_range("2025-06-02", "2026-12-09")
     idx = np.linspace(1300, 1500, len(dates))
     _csv(tmp_path / "SET_INDEX.csv", dates, idx)
@@ -99,6 +100,8 @@ def test_no_trading_days_have_no_point(tmp_path):
     sp = slice(len(dates) - 20, len(dates) - 10)       # พัก 10 วัน
     px[sp] = px[len(dates) - 21]
     vol[sp] = 0
+    bad_vol = len(dates) - 5                             # วอลุ่ม 0 แต่ราคาขยับ → เก็บ
+    vol[bad_vol] = 0
     pd.DataFrame({"Date": [d.strftime("%Y-%m-%d") for d in dates], "Open": px, "High": px, "Low": px,
                   "Close": px, "Volume": vol}).to_csv(tmp_path / "SPX.csv", index=False)
     out = brl.build(tmp_path, tmp_path / "SET_INDEX.csv")
@@ -106,7 +109,9 @@ def test_no_trading_days_have_no_point(tmp_path):
     sp_days = {d.strftime("%Y-%m-%d") for d in dates[sp]}
     assert all(s["rs"][i] is None and s["ma"][i] is None for i, d in enumerate(ds) if d in sp_days)
     assert s["rs"][-1] is not None
+    assert s["rs"][ds.index(dates[bad_vol].strftime("%Y-%m-%d"))] is not None
+    assert s["rs"][ds.index(dates[sp][0].strftime("%Y-%m-%d"))] is None   # วันแรกที่พัก: ราคาเท่าวันก่อนแล้ว
     f = 10 ** -s["e"]
-    traded = [i for i in range(len(dates)) if vol[i] > 0]
+    traded = [i for i in range(len(dates)) if vol[i] > 0 or i == bad_vol]
     want_ma = np.mean([px[i] / idx[i] for i in traded[-30:]])
     assert abs(s["ma"][-1] * f - want_ma) / want_ma < 1e-3
