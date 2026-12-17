@@ -447,6 +447,16 @@ def build_snapshot_row(ticker: str, df: pd.DataFrame, data_date: str, fallback: 
     }
 
 
+def _flat_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """คอลัมน์ 2 ชั้นของ yf.download ตัวเดียว (Price, Ticker) → ชั้นเดียวแบบไฟล์จากล็อต (data[yf_t])
+    yfinance 1.x คืน multi_level_index=True เสมอ → df.dropna(subset=["Close"]) ของตัวเดียวเป็น KeyError
+    (ก่อน 2026-12 ดึงซ้ำทีละตัวจึงล้มทุกตัวเงียบ ๆ เพราะ except กลืน)"""
+    if isinstance(df.columns, pd.MultiIndex):
+        df = df.copy()
+        df.columns = df.columns.get_level_values(0)
+    return df
+
+
 def retry_single_ticker_download(ticker: str) -> Optional[pd.DataFrame]:
     """Short, per-ticker retry for a ticker that failed the bulk batch
     download - yfinance's bulk multi-ticker calls occasionally drop/empty a
@@ -458,7 +468,8 @@ def retry_single_ticker_download(ticker: str) -> Optional[pd.DataFrame]:
     for attempt in range(RETRY_MAX_TRIES):
         try:
             df = yf.download(yf_t, period="3y", interval="1d", auto_adjust=True, progress=False)
-            if not df.empty:
+            if df is not None and not df.empty:
+                df = _flat_columns(df)
                 note_nan_close(ticker, df)
                 df = df.dropna(subset=["Close"])
                 if len(df) >= SHORT_HISTORY_MIN_ROWS:
@@ -662,8 +673,9 @@ def download_history_and_build_snapshot() -> None:
                     note_nan_close(ticker, data[yf_t])
                     df = data[yf_t].dropna(subset=["Close"])
                 else:
-                    note_nan_close(ticker, data)
-                    df = data.dropna(subset=["Close"])
+                    flat = _flat_columns(data)
+                    note_nan_close(ticker, flat)
+                    df = flat.dropna(subset=["Close"])
 
                 if len(df) >= SHORT_HISTORY_MIN_ROWS:
                     fresh[ticker] = df
