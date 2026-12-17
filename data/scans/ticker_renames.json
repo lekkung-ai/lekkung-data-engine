@@ -1,0 +1,11 @@
+{
+  "_note": "หุ้นเปลี่ยนชื่ออย่างเดียว (บริษัทเดียวกัน ราคาต่อกันได้) · ใช้โดย tools/core/ticker_renames.py ตอน Yahoo ยังไม่มีประวัติใต้ชื่อใหม่ · ห้ามใส่ควบรวม / ปรับโครงสร้าง (BANPU, THRE→THREH) · เพิ่มแถวพร้อมกับตอนแก้ sector_map",
+  "renames": [
+    {
+      "new": "CLV",
+      "old": "KOOL",
+      "sector_map_changed": "2026-12-09",
+      "evidence": "stockdesk sector_map 25ea0827 rename KOOL -> CLV · Yahoo KOOL.BK มีแท่งถึง 2026-12-15 แล้วย้ายประวัติไป CLV.BK (ราคาซ้อนกัน 100 วันตรงกันทุกแท่ง)"
+    }
+  ]
+}

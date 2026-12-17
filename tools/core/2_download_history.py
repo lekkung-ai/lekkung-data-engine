@@ -27,6 +27,7 @@ try:
     from tools.core.price_freshness import build_payload, write_payload
     from tools.core import price_gaps
     from tools.core.stock_tv_source import fetch_stock_daily
+    from tools.core import ticker_renames
     from tools.core.trading_calendar import (MISSING_DATA_SHARE, SET_INDEX_FILE, drop_copy_rows, drop_dates,
                                              holiday_dates, index_dates, last_csv_date, missing_data_days)
 except ImportError:
@@ -37,6 +38,7 @@ except ImportError:
     from price_freshness import build_payload, write_payload
     import price_gaps
     from stock_tv_source import fetch_stock_daily
+    import ticker_renames
     from trading_calendar import (MISSING_DATA_SHARE, SET_INDEX_FILE, drop_copy_rows, drop_dates,
                                   holiday_dates, index_dates, last_csv_date, missing_data_days)
 
@@ -480,6 +482,69 @@ def retry_single_ticker_download(ticker: str) -> Optional[pd.DataFrame]:
     return None
 
 
+def download_yahoo_any_rows(symbol: str) -> Optional[pd.DataFrame]:
+    """ราคา Yahoo ของ symbol แบบไม่มีเกณฑ์แถวขั้นต่ำ (ชื่อเดิม / ชื่อใหม่ที่ Yahoo มีไม่กี่แถว · tools/core/ticker_renames.py)
+    ล้ม / ว่าง → None (ไม่จด nan_close)"""
+    for _ in range(RETRY_MAX_TRIES):
+        try:
+            df = yf.download(f"{symbol}.BK", period="3y", interval="1d", auto_adjust=True, progress=False)
+            if df is not None and not df.empty:
+                df = _flat_columns(df).dropna(subset=["Close"])
+                if not df.empty:
+                    return df
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(RETRY_SLEEP_SEC)
+    return None
+
+
+def read_cached_history(ticker: str) -> Optional[pd.DataFrame]:
+    """ไฟล์ HISTORY_DIR/{ticker}.csv เดิม (อ่านแบบ load_stale_fallback) · ไม่มี / อ่านไม่ได้ / ว่าง → None"""
+    path = HISTORY_DIR / f"{ticker}.csv"
+    try:
+        df = pd.read_csv(path, index_col=0, parse_dates=True) if path.exists() else None
+    except Exception:  # noqa: BLE001
+        return None
+    return None if df is None or df.empty else df.dropna(subset=["Close"])
+
+
+def apply_rename_aliases(fresh: Dict[str, pd.DataFrame], still_failed: List[str], tickers: List[str]) -> List[str]:
+    """หุ้นเปลี่ยนชื่อที่ Yahoo ยังไม่มีประวัติใต้ชื่อใหม่ → ต่อราคาชื่อเดิมเข้าไป (แก้ fresh / still_failed ตรงนี้)
+    คืนรายชื่อที่ใช้ชื่อเดิมช่วย (log + ตามรอยได้) · ล้มทั้งหมด = คงทางเดิม (fallback / ตัดออก ตามปกติ)"""
+    used: List[str] = []
+    try:
+        renames = ticker_renames.load_renames()
+    except Exception as e:  # noqa: BLE001
+        print(f"  ⚠️ [Rename] อ่าน ticker_renames.json ไม่ได้: {type(e).__name__}: {e}")
+        return used
+    for new in [t for t in tickers if t in renames]:
+        new_df = fresh.get(new)
+        if not ticker_renames.needs_alias(new_df, FULL_HISTORY_MIN_ROWS):
+            continue
+        old = renames[new]
+        if new_df is None:
+            # ล็อต + ดึงซ้ำตัดตัวที่ < SHORT_HISTORY_MIN_ROWS ทิ้ง → ดึงแถวของชื่อใหม่ที่มีอยู่ (หลังเปลี่ยนชื่อไม่กี่วัน) มาต่อด้วย
+            new_df = download_yahoo_any_rows(new)
+        # ชื่อเดิม: ไฟล์ใน cache (CI เก็บ data/history ข้ามรอบ · ประวัติเต็มก่อนเปลี่ยนชื่อ) + แถวที่ Yahoo ยังมีใต้ชื่อเดิม
+        old_df = ticker_renames.stitch(read_cached_history(old), download_yahoo_any_rows(old))
+        new_df = _flat_columns(new_df) if new_df is not None else None
+        # ต่อกันยาวกว่า → ใช้ผลต่อ · ไม่ยาวกว่า (Yahoo ย้ายประวัติมาชื่อใหม่แล้ว) → ใช้ชื่อใหม่อย่างเดียว
+        merged = ticker_renames.pick_with_alias(new_df, old_df)
+        if merged is None:
+            merged = new_df
+        if merged is None or len(merged) < SHORT_HISTORY_MIN_ROWS:
+            print(f"  ⚠️ [Rename] {new} (เดิม {old}): Yahoo ชื่อใหม่ {0 if new_df is None else len(new_df)} แถว · "
+                  f"ชื่อเดิม {0 if old_df is None else len(old_df)} แถว — ต่อกันแล้วยังไม่พอ คงทางเดิม")
+            continue
+        fresh[new] = merged
+        if new in still_failed:
+            still_failed.remove(new)
+        used.append(new)
+        print(f"  🔀 [Rename] {new} ← {old}: Yahoo ชื่อใหม่ {0 if new_df is None else len(new_df)} แถว + ชื่อเดิม "
+              f"→ {len(merged)} แถว ({merged.index[0].date()} → {merged.index[-1].date()})")
+    return used
+
+
 def load_stale_fallback(ticker: str, today: date) -> Optional[Dict[str, Any]]:
     """Reuse the existing data/history/{ticker}.csv file when fresh download
     (bulk + retry) both failed. Refuses files older than
@@ -711,6 +776,10 @@ def download_history_and_build_snapshot() -> None:
                 fresh[ticker] = retry_df
             else:
                 still_failed.append(ticker)
+
+    # 🔀 [Rename] หุ้นเพิ่งเปลี่ยนชื่อที่ Yahoo ยังไม่ย้ายประวัติมาชื่อใหม่ → ต่อราคาชื่อเดิม (tools/core/ticker_renames.py)
+    # ทำก่อนตรวจรู / ตัวกรอง IPO: ไฟล์ที่ต่อแล้วผ่านเกณฑ์เดียวกับไฟล์อื่น
+    apply_rename_aliases(fresh, still_failed, tickers)
 
     # 🕳️ [Price gaps] หุ้นรายตัวที่ Yahoo มีรูกลางไฟล์ทั้งที่แท่งล่าสุดสด (tools/core/price_gaps.py) → price_gaps.json
     # ทำก่อนตัวกรอง IPO: ไฟล์ที่เปลี่ยนแหล่งต้องผ่านเกณฑ์ประวัติสั้นเหมือนไฟล์อื่น
