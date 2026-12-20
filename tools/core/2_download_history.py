@@ -263,6 +263,31 @@ GROWTH_FIELDS = (
 )
 TV_GROWTH_COLUMNS = ["net_income_yoy_growth_fq", "fiscal_period_end_fq", "total_revenue_yoy_growth_fy",
                      "net_income_yoy_growth_fy", "fiscal_period_end_fy"]
+# ปันผล · ต่อท้ายคำขอ TradingView เดิม (ไม่เพิ่มคำขอ) → index 10-11 ของแถว scanner
+# dividends_yield_current = % (fallback ของ divYield Settrade) · dividend_payout_ratio_fy = % ปีงบล่าสุด
+# (ตรงกับ DPS_fy / EPS_fy ทุกตัวที่จ่าย · ช่อง _ttm คืน 0 ทั้งที่จ่ายจริง เช่น CPALL จึงไม่ใช้)
+TV_DIV_COLUMNS = ["dividends_yield_current", "dividend_payout_ratio_fy"]
+TV_DIV_YIELD_IDX = 10
+TV_PAYOUT_IDX = 11
+
+
+def apply_dividend_fields(row: Dict[str, Any], sf: Optional[Dict[str, Any]], tv: Optional[list]) -> None:
+    """Div_Yield (%) = Settrade divYield → TradingView dividends_yield_current → None
+    Payout_Ratio (%) = TradingView dividend_payout_ratio_fy → None
+    ค่า 0 จากแหล่ง = 0 (ไม่จ่าย) · ว่าง/NaN/inf = ไม่มีค่า (ไม่เดา) · ปัด 2 ตำแหน่งตอนเขียน CSV"""
+    def num(v: Any) -> Optional[float]:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+
+    def tv_at(i: int) -> Optional[float]:
+        return num(tv[i]) if tv and len(tv) > i else None
+
+    st_yield = num(sf.get("divYield")) if sf else None
+    row["Div_Yield"] = st_yield if st_yield is not None else tv_at(TV_DIV_YIELD_IDX)
+    row["Payout_Ratio"] = tv_at(TV_PAYOUT_IDX)
 
 
 def apply_growth_freshness(rows: List[Dict[str, Any]], tv_dict: Dict[str, list], today: date) -> None:
@@ -928,7 +953,8 @@ def download_history_and_build_snapshot() -> None:
             "options": {"lang": "en"},
             "markets": ["thailand"],
             "columns": ["name", "price_earnings_ttm", "earnings_per_share_basic_ttm", "return_on_equity", "market_cap_basic"]
-                       + TV_GROWTH_COLUMNS,  # index 5-9 → GROWTH_FIELDS
+                       + TV_GROWTH_COLUMNS  # index 5-9 → GROWTH_FIELDS
+                       + TV_DIV_COLUMNS,  # index 10-11 → Div_Yield fallback / Payout_Ratio
             "range": [0, len(valid_tickers)]
         }
         res = requests.post("https://scanner.tradingview.com/thailand/scan", json=tv_payload, timeout=15)
@@ -980,11 +1006,14 @@ def download_history_and_build_snapshot() -> None:
             if len(tv) > 3 and tv[3] is not None: row["ROE"] = tv[3] / 100.0
             if len(tv) > 4 and tv[4] is not None: row["Market_Cap"] = tv[4]
 
+        # Div_Yield / Payout_Ratio: Settrade (divYield) > TradingView > None
+        apply_dividend_fields(row, sf, tv)
+
     apply_growth_freshness(daily_snapshot, tv_dict, today)
 
     if daily_snapshot:
         df_daily = pd.DataFrame(daily_snapshot)
-        for col in ["Close", "Change_Pct", "PE_Ratio", "PE_Ratio_tv", "PBV", "EPS"]:
+        for col in ["Close", "Change_Pct", "PE_Ratio", "PE_Ratio_tv", "PBV", "EPS", "Div_Yield", "Payout_Ratio"]:
             if col in df_daily.columns:
                 df_daily[col] = pd.to_numeric(df_daily[col], errors="coerce").round(2)
         if "ROE" in df_daily.columns:
