@@ -274,6 +274,7 @@ TV_PAYOUT_IDX = 11
 def apply_dividend_fields(row: Dict[str, Any], sf: Optional[Dict[str, Any]], tv: Optional[list]) -> None:
     """Div_Yield (%) = Settrade divYield → TradingView dividends_yield_current → None
     Payout_Ratio (%) = TradingView dividend_payout_ratio_fy → None
+    Div_Yield_Source = "settrade" | "tradingview" | None (ตาม Div_Yield ที่ได้)
     ค่า 0 จากแหล่ง = 0 (ไม่จ่าย) · ว่าง/NaN/inf = ไม่มีค่า (ไม่เดา) · ปัด 2 ตำแหน่งตอนเขียน CSV"""
     def num(v: Any) -> Optional[float]:
         try:
@@ -286,7 +287,13 @@ def apply_dividend_fields(row: Dict[str, Any], sf: Optional[Dict[str, Any]], tv:
         return num(tv[i]) if tv and len(tv) > i else None
 
     st_yield = num(sf.get("divYield")) if sf else None
-    row["Div_Yield"] = st_yield if st_yield is not None else tv_at(TV_DIV_YIELD_IDX)
+    tv_yield = tv_at(TV_DIV_YIELD_IDX)
+    if st_yield is not None:
+        row["Div_Yield"], row["Div_Yield_Source"] = st_yield, "settrade"
+    elif tv_yield is not None:
+        row["Div_Yield"], row["Div_Yield_Source"] = tv_yield, "tradingview"
+    else:
+        row["Div_Yield"], row["Div_Yield_Source"] = None, None
     row["Payout_Ratio"] = tv_at(TV_PAYOUT_IDX)
 
 

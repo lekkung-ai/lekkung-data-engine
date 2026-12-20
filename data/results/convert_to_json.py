@@ -146,6 +146,11 @@ def finite_or_none(v) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def yield_source_or_none(v) -> str | None:
+    """แหล่งของ Div_Yield: "settrade" / "tradingview" · ค่าอื่น (ว่าง / NaN จาก csv) → None"""
+    return v if v in ("settrade", "tradingview") else None
+
+
 def build_fundamentals_map() -> dict[str, dict]:
     """
     อ่าน PE_Ratio, ROE และ PBV ราย ticker จาก daily_prices.csv
@@ -216,6 +221,7 @@ def build_fundamentals_map() -> dict[str, dict]:
             # ปันผล (%) จาก 2_download_history.apply_dividend_fields · 0 = ไม่จ่าย · ว่าง/inf → None
             "Div_Yield": finite_or_none(row.get("Div_Yield")),
             "Payout_Ratio": finite_or_none(row.get("Payout_Ratio")),
+            "Div_Yield_Source": yield_source_or_none(row.get("Div_Yield_Source")),
         }
 
     if valid_pe_count == 0:
@@ -264,6 +270,7 @@ def enrich_market_stage(records: list[dict], fund_map: dict[str, dict]) -> list[
         new_rec["PBV"] = pbv
         new_rec["Div_Yield"] = finite_or_none(fund.get("Div_Yield"))
         new_rec["Payout_Ratio"] = finite_or_none(fund.get("Payout_Ratio"))
+        new_rec["Div_Yield_Source"] = yield_source_or_none(fund.get("Div_Yield_Source"))
         enriched.append(new_rec)
     return enriched
 

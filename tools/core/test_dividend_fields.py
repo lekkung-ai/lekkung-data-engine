@@ -40,7 +40,7 @@ def test_tv_columns_appended_after_growth():
 def test_settrade_yield_wins_over_tradingview():
     row = {}
     dl.apply_dividend_fields(row, {"divYield": 6.12}, tv_row(div_yield=6.91, payout=66.75))
-    assert row == {"Div_Yield": 6.12, "Payout_Ratio": 66.75}
+    assert row == {"Div_Yield": 6.12, "Div_Yield_Source": "settrade", "Payout_Ratio": 66.75}
 
 
 def test_tradingview_fallback_when_settrade_missing():
@@ -48,30 +48,35 @@ def test_tradingview_fallback_when_settrade_missing():
         row = {}
         dl.apply_dividend_fields(row, sf, tv_row(div_yield=3.27, payout=53.2))
         assert row["Div_Yield"] == 3.27
+        assert row["Div_Yield_Source"] == "tradingview"
         assert row["Payout_Ratio"] == 53.2
 
 
 def test_no_source_is_none_and_zero_stays_zero():
     row = {}
     dl.apply_dividend_fields(row, None, None)
-    assert row == {"Div_Yield": None, "Payout_Ratio": None}
+    assert row == {"Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
 
     row = {}
     dl.apply_dividend_fields(row, {"divYield": None}, tv_row(div_yield=None, payout=None))
-    assert row == {"Div_Yield": None, "Payout_Ratio": None}
+    assert row == {"Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
 
     row = {}
     dl.apply_dividend_fields(row, {"divYield": 0}, tv_row(div_yield=4.0, payout=0))
-    assert row == {"Div_Yield": 0.0, "Payout_Ratio": 0.0}  # Settrade 0 = ไม่จ่าย ไม่ fallback
+    assert row == {"Div_Yield": 0.0, "Div_Yield_Source": "settrade", "Payout_Ratio": 0.0}  # Settrade 0 = ไม่จ่าย ไม่ fallback
+
+    row = {}
+    dl.apply_dividend_fields(row, {"divYield": None}, tv_row(div_yield=0, payout=None))
+    assert row == {"Div_Yield": 0.0, "Div_Yield_Source": "tradingview", "Payout_Ratio": None}
 
 
 def test_short_tv_row_and_inf():
     row = {}
     dl.apply_dividend_fields(row, None, ["PTT", 7.4, 5.0, 12.0, 1e12])  # แถวเก่าไม่มีช่องปันผล
-    assert row == {"Div_Yield": None, "Payout_Ratio": None}
+    assert row == {"Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
     row = {}
     dl.apply_dividend_fields(row, {"divYield": float("inf")}, tv_row(div_yield=float("inf"), payout=float("-inf")))
-    assert row == {"Div_Yield": None, "Payout_Ratio": None}
+    assert row == {"Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
 
 
 def test_existing_fields_untouched():
@@ -92,6 +97,7 @@ def test_csv_to_market_stage(tmp_path, monkeypatch):
         dl.apply_dividend_fields(r, sf, tv)
         rows.append(r)
     df = pd.DataFrame(rows)
+    assert [r["Div_Yield_Source"] for r in rows] == ["settrade", "tradingview", "tradingview", None]
     for col in ["Div_Yield", "Payout_Ratio"]:  # ขั้นปัดเศษเดิมใน 2_download_history
         df[col] = pd.to_numeric(df[col], errors="coerce").round(2)
     csv = tmp_path / "daily_prices.csv"
@@ -107,8 +113,11 @@ def test_csv_to_market_stage(tmp_path, monkeypatch):
     assert out["JCK"]["Div_Yield"] == 0.0 and out["JCK"]["Payout_Ratio"] is None
     assert out["NOTV"]["Div_Yield"] is None and out["NOTV"]["Payout_Ratio"] is None
     assert out["MISSING"]["Div_Yield"] is None and out["MISSING"]["Payout_Ratio"] is None
+    assert {t: r["Div_Yield_Source"] for t, r in out.items()} == {
+        "PTT": "settrade", "CPALL": "tradingview", "JCK": "tradingview", "NOTV": None, "MISSING": None}
     # ฟิลด์เดิมครบ + เพิ่มแค่ 2 ฟิลด์
-    assert set(out["PTT"]) == {"Ticker", "Stage", "Price", "PE_Ratio", "ROE", "PBV", "Div_Yield", "Payout_Ratio"}
+    assert set(out["PTT"]) == {"Ticker", "Stage", "Price", "PE_Ratio", "ROE", "PBV",
+                              "Div_Yield", "Payout_Ratio", "Div_Yield_Source"}
     assert out["PTT"]["PE_Ratio"] == 10.0 and out["PTT"]["PBV"] == 1.0 and out["PTT"]["ROE"] == 0.1
     for r in out.values():
         for k in ("Div_Yield", "Payout_Ratio"):
