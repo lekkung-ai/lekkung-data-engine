@@ -137,6 +137,15 @@ def build_growth_map() -> dict[str, dict]:
     return growth_map
 
 
+def finite_or_none(v) -> float | None:
+    """ตัวเลขจำกัด → float (รวม 0) · NaN / inf / ว่าง / ไม่ใช่ตัวเลข → None"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def build_fundamentals_map() -> dict[str, dict]:
     """
     อ่าน PE_Ratio, ROE และ PBV ราย ticker จาก daily_prices.csv
@@ -204,6 +213,9 @@ def build_fundamentals_map() -> dict[str, dict]:
             "PE_Ratio": pe,
             "ROE": roe,
             "PBV": pbv,
+            # ปันผล (%) จาก 2_download_history.apply_dividend_fields · 0 = ไม่จ่าย · ว่าง/inf → None
+            "Div_Yield": finite_or_none(row.get("Div_Yield")),
+            "Payout_Ratio": finite_or_none(row.get("Payout_Ratio")),
         }
 
     if valid_pe_count == 0:
@@ -213,7 +225,7 @@ def build_fundamentals_map() -> dict[str, dict]:
 
 
 def enrich_market_stage(records: list[dict], fund_map: dict[str, dict]) -> list[dict]:
-    """แนบ PE_Ratio, ROE และ PBV ต่อท้ายแต่ละ record ของ market_stage พร้อมตรวจสอบ inf/nan"""
+    """แนบ PE_Ratio, ROE, PBV, Div_Yield และ Payout_Ratio ต่อท้ายแต่ละ record ของ market_stage พร้อมตรวจสอบ inf/nan"""
     enriched = []
     for r in records:
         ticker = r.get("Ticker")
@@ -250,6 +262,8 @@ def enrich_market_stage(records: list[dict], fund_map: dict[str, dict]) -> list[
         new_rec["PE_Ratio"] = pe
         new_rec["ROE"] = roe
         new_rec["PBV"] = pbv
+        new_rec["Div_Yield"] = finite_or_none(fund.get("Div_Yield"))
+        new_rec["Payout_Ratio"] = finite_or_none(fund.get("Payout_Ratio"))
         enriched.append(new_rec)
     return enriched
 
