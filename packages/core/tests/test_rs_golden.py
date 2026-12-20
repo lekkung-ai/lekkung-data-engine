@@ -23,6 +23,7 @@ from lekkung_core.rs import rs_rating_history, rs_ratings, rs_raw
 GOLDEN = Path(os.environ["LEKKUNG_CORE_GOLDEN_DIR"]) if os.environ.get("LEKKUNG_CORE_GOLDEN_DIR") else None
 DAYS = sorted(p for p in GOLDEN.iterdir() if p.is_dir() and (p / "expected_rs.csv").exists()) if GOLDEN and GOLDEN.exists() else []
 RAW_TOL = 1e-12
+ARCHIVE_RAW_TOL = 1e-10  # stockdesk rs_ranking.json ปัด RS_Raw เหลือ 10 ตำแหน่ง (คลาดได้ ≤ 5e-11)
 ARCHIVE_URL = "https://raw.githubusercontent.com/lekkung-ai/lekkung-stockdesk/main/data/history/{day}/rs_ranking.json"
 
 pytestmark = pytest.mark.skipif(not DAYS, reason="ไม่ได้ตั้ง LEKKUNG_CORE_GOLDEN_DIR หรือไม่มี golden")
@@ -91,7 +92,8 @@ def test_history_last_day_matches_golden(day):
 @pytest.mark.skipif(os.environ.get("GOLDEN_ARCHIVE_CHECK") != "1", reason="ตั้ง GOLDEN_ARCHIVE_CHECK=1 เพื่อเทียบ archive")
 @pytest.mark.parametrize("day", DAYS, ids=lambda p: p.name)
 def test_golden_matches_stockdesk_archive(day):
-    """expected_rs.csv ต้องตรง stockdesk/data/history/<วัน>/rs_ranking.json (ที่ขึ้นเว็บจริง) ทุกแถว"""
+    """expected_rs.csv ต้องตรง stockdesk/data/history/<วัน>/rs_ranking.json (ที่ขึ้นเว็บจริง) ทุกแถว
+    RS_Rating ต้องตรงทุกตัว · RS_Raw ใน archive ปัด 10 ตำแหน่ง จึงใช้ ARCHIVE_RAW_TOL"""
     _, _, exp, meta = _load(day)
     with urllib.request.urlopen(ARCHIVE_URL.format(day=meta["as_of"]), timeout=30) as r:
         rows = json.load(r)
@@ -103,6 +105,6 @@ def test_golden_matches_stockdesk_archive(day):
         ra = a.get("RS_Rating")
         if (pd.isna(row["RS_Rating"]) != (ra is None)) or (ra is not None and int(ra) != int(row["RS_Rating"])):
             bad.append(t)
-        elif a.get("RS_Raw") is not None and abs(float(a["RS_Raw"]) - row["RS_Raw"]) > RAW_TOL:
+        elif a.get("RS_Raw") is not None and abs(float(a["RS_Raw"]) - row["RS_Raw"]) > ARCHIVE_RAW_TOL:
             bad.append(t)
     assert not bad, f"ไม่ตรง archive {len(bad)} ตัว: {bad[:10]}"
