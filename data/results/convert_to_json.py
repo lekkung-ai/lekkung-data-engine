@@ -141,14 +141,29 @@ def finite_or_none(v) -> float | None:
     """ตัวเลขจำกัด → float (รวม 0) · NaN / inf / ว่าง / ไม่ใช่ตัวเลข → None"""
     try:
         f = float(v)
-    except (TypeError, ValueError):
+    except Exception:
         return None
     return f if math.isfinite(f) else None
 
 
 def yield_source_or_none(v) -> str | None:
     """แหล่งของ Div_Yield: "settrade" / "tradingview" · ค่าอื่น (ว่าง / NaN จาก csv) → None"""
-    return v if v in ("settrade", "tradingview") else None
+    return v if isinstance(v, str) and v in ("settrade", "tradingview") else None
+
+
+DIVIDEND_NULL = {"Div_Yield": None, "Payout_Ratio": None, "Div_Yield_Source": None}
+
+
+def dividend_fields(src) -> tuple[dict, bool]:
+    """ฟิลด์ปันผลจากแถว csv / fund_map · csv เก่าไม่มีคอลัมน์ → null · ผิดรูปใดๆ → null + False (ไม่โยน)"""
+    try:
+        return {
+            "Div_Yield": finite_or_none(src.get("Div_Yield")),
+            "Payout_Ratio": finite_or_none(src.get("Payout_Ratio")),
+            "Div_Yield_Source": yield_source_or_none(src.get("Div_Yield_Source")),
+        }, True
+    except Exception:
+        return dict(DIVIDEND_NULL), False
 
 
 def build_fundamentals_map() -> dict[str, dict]:
@@ -165,6 +180,7 @@ def build_fundamentals_map() -> dict[str, dict]:
 
     fund_map = {}
     valid_pe_count = 0
+    div_errors = 0
 
     for _, row in df.iterrows():
         ticker = row["Ticker"]
@@ -214,15 +230,18 @@ def build_fundamentals_map() -> dict[str, dict]:
             except (ValueError, TypeError):
                 pbv = None
 
+        # ปันผล (%) จาก 2_download_history.apply_dividend_fields · 0 = ไม่จ่าย · ว่าง/inf/ผิดรูป → None
+        div, ok = dividend_fields(row)
+        div_errors += not ok
         fund_map[ticker] = {
             "PE_Ratio": pe,
             "ROE": roe,
             "PBV": pbv,
-            # ปันผล (%) จาก 2_download_history.apply_dividend_fields · 0 = ไม่จ่าย · ว่าง/inf → None
-            "Div_Yield": finite_or_none(row.get("Div_Yield")),
-            "Payout_Ratio": finite_or_none(row.get("Payout_Ratio")),
-            "Div_Yield_Source": yield_source_or_none(row.get("Div_Yield_Source")),
+            **div,
         }
+
+    if div_errors:
+        print(f"  ⚠️ WARNING: ข้อมูลปันผลผิดรูป {div_errors} แถวใน daily_prices.csv → Div_Yield / Payout_Ratio / Div_Yield_Source = null")
 
     if valid_pe_count == 0:
         print("  ⚠️ WARNING: ไม่พบข้อมูล PE ที่มีค่า > 0 จาก daily_prices.csv เลย — PE_Ratio ทุกตัวจะเป็น null")
@@ -233,6 +252,7 @@ def build_fundamentals_map() -> dict[str, dict]:
 def enrich_market_stage(records: list[dict], fund_map: dict[str, dict]) -> list[dict]:
     """แนบ PE_Ratio, ROE, PBV, Div_Yield และ Payout_Ratio ต่อท้ายแต่ละ record ของ market_stage พร้อมตรวจสอบ inf/nan"""
     enriched = []
+    div_errors = 0
     for r in records:
         ticker = r.get("Ticker")
         fund = fund_map.get(ticker, {})
@@ -268,10 +288,12 @@ def enrich_market_stage(records: list[dict], fund_map: dict[str, dict]) -> list[
         new_rec["PE_Ratio"] = pe
         new_rec["ROE"] = roe
         new_rec["PBV"] = pbv
-        new_rec["Div_Yield"] = finite_or_none(fund.get("Div_Yield"))
-        new_rec["Payout_Ratio"] = finite_or_none(fund.get("Payout_Ratio"))
-        new_rec["Div_Yield_Source"] = yield_source_or_none(fund.get("Div_Yield_Source"))
+        div, ok = dividend_fields(fund)
+        div_errors += not ok
+        new_rec.update(div)
         enriched.append(new_rec)
+    if div_errors:
+        print(f"  ⚠️ WARNING: ข้อมูลปันผลผิดรูป {div_errors} แถวใน market_stage → ฟิลด์ปันผล = null")
     return enriched
 
 

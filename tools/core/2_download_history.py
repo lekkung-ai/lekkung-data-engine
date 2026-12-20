@@ -271,30 +271,38 @@ TV_DIV_YIELD_IDX = 10
 TV_PAYOUT_IDX = 11
 
 
-def apply_dividend_fields(row: Dict[str, Any], sf: Optional[Dict[str, Any]], tv: Optional[list]) -> None:
+def apply_dividend_fields(row: Dict[str, Any], sf: Optional[Dict[str, Any]], tv: Optional[list]) -> bool:
     """Div_Yield (%) = Settrade divYield → TradingView dividends_yield_current → None
     Payout_Ratio (%) = TradingView dividend_payout_ratio_fy → None
     Div_Yield_Source = "settrade" | "tradingview" | None (ตาม Div_Yield ที่ได้)
-    ค่า 0 จากแหล่ง = 0 (ไม่จ่าย) · ว่าง/NaN/inf = ไม่มีค่า (ไม่เดา) · ปัด 2 ตำแหน่งตอนเขียน CSV"""
+    ค่า 0 จากแหล่ง = 0 (ไม่จ่าย) · ว่าง/NaN/inf = ไม่มีค่า (ไม่เดา) · ปัด 2 ตำแหน่งตอนเขียน CSV
+    ข้อมูลผิดรูป (sf / tv ชนิดแปลก · key หาย) → ทั้ง 3 ฟิลด์ = None แล้วคืน False · ไม่โยน exception
+    (ผู้เรียกนับแล้ว print เตือน 1 บรรทัด · ฟิลด์อื่นของแถวไม่ถูกแตะ)"""
     def num(v: Any) -> Optional[float]:
         try:
             f = float(v)
-        except (TypeError, ValueError):
+        except Exception:
             return None
         return f if math.isfinite(f) else None
 
     def tv_at(i: int) -> Optional[float]:
         return num(tv[i]) if tv and len(tv) > i else None
 
-    st_yield = num(sf.get("divYield")) if sf else None
-    tv_yield = tv_at(TV_DIV_YIELD_IDX)
+    try:
+        st_yield = num(sf.get("divYield")) if sf else None
+        tv_yield = tv_at(TV_DIV_YIELD_IDX)
+        payout = tv_at(TV_PAYOUT_IDX)
+    except Exception:
+        row["Div_Yield"], row["Div_Yield_Source"], row["Payout_Ratio"] = None, None, None
+        return False
     if st_yield is not None:
         row["Div_Yield"], row["Div_Yield_Source"] = st_yield, "settrade"
     elif tv_yield is not None:
         row["Div_Yield"], row["Div_Yield_Source"] = tv_yield, "tradingview"
     else:
         row["Div_Yield"], row["Div_Yield_Source"] = None, None
-    row["Payout_Ratio"] = tv_at(TV_PAYOUT_IDX)
+    row["Payout_Ratio"] = payout
+    return True
 
 
 def apply_growth_freshness(rows: List[Dict[str, Any]], tv_dict: Dict[str, list], today: date) -> None:
@@ -965,6 +973,12 @@ def download_history_and_build_snapshot() -> None:
             "range": [0, len(valid_tickers)]
         }
         res = requests.post("https://scanner.tradingview.com/thailand/scan", json=tv_payload, timeout=15)
+        if res.status_code != 200:
+            # ช่องปันผลที่ต่อท้ายทำให้คำขอถูกปฏิเสธ → ขอซ้ำ 1 ครั้งแบบคอลัมน์เดิม (เกิดเฉพาะตอนล้ม)
+            # กัน PE fallback / EPS / ROE / growth หายเพราะช่องปันผล · ปันผลฝั่ง TV = null
+            print(f"⚠️ [Dividend] TradingView HTTP {res.status_code} → ขอซ้ำแบบไม่มีช่องปันผล")
+            tv_payload["columns"] = tv_payload["columns"][:-len(TV_DIV_COLUMNS)]
+            res = requests.post("https://scanner.tradingview.com/thailand/scan", json=tv_payload, timeout=15)
         if res.status_code == 200:
             tv_data = res.json().get("data", [])
             tv_dict = {item["d"][0]: item["d"] for item in tv_data if len(item.get("d", [])) >= 5}
@@ -988,6 +1002,7 @@ def download_history_and_build_snapshot() -> None:
         print(f"⚠️ Error in SETTrade parallel fetch: {e}")
 
     # 3. Chain Priority Loop (SETTrade > TradingView > Yahoo/Keep original)
+    div_errors = 0
     for row in daily_snapshot:
         t = row["Ticker"]
         sf = settrade_dict.get(t)
@@ -1013,8 +1028,11 @@ def download_history_and_build_snapshot() -> None:
             if len(tv) > 3 and tv[3] is not None: row["ROE"] = tv[3] / 100.0
             if len(tv) > 4 and tv[4] is not None: row["Market_Cap"] = tv[4]
 
-        # Div_Yield / Payout_Ratio: Settrade (divYield) > TradingView > None
-        apply_dividend_fields(row, sf, tv)
+        # Div_Yield / Payout_Ratio: Settrade (divYield) > TradingView > None · ผิดรูป → null (ไม่โยน)
+        if not apply_dividend_fields(row, sf, tv):
+            div_errors += 1
+    if div_errors:
+        print(f"⚠️ [Dividend] ข้อมูลปันผลผิดรูป {div_errors} ตัว → Div_Yield / Payout_Ratio / Div_Yield_Source = null")
 
     apply_growth_freshness(daily_snapshot, tv_dict, today)
 

@@ -122,3 +122,59 @@ def test_csv_to_market_stage(tmp_path, monkeypatch):
     for r in out.values():
         for k in ("Div_Yield", "Payout_Ratio"):
             assert r[k] is None or math.isfinite(r[k])
+
+
+# --- ข้อมูลผิดรูป: ฟิลด์ปันผล = null · ไม่โยน exception · ฟิลด์เดิมครบ ---
+
+class Weird:
+    def get(self, k):
+        raise RuntimeError("boom")
+
+
+class BadSeq(list):
+    def __getitem__(self, i):
+        raise KeyError(i)
+
+
+def test_malformed_sources_give_null_and_no_exception():
+    base = {"PE_Ratio": 7.38, "PBV": 0.89, "ROE": 0.12, "EPS": 5.08}
+    cases = [
+        (Weird(), tv_row(div_yield=6.9, payout=66.7)),       # Settrade dict แปลก (get โยน)
+        (["divYield", 6.1], tv_row(div_yield=6.9, payout=66.7)),  # Settrade ไม่ใช่ dict
+        (None, BadSeq(["PTT"] * 12)),                        # แถว TV เข้าถึงไม่ได้
+        (None, 12345),                                       # แถว TV ชนิดผิด (ไม่มี len)
+    ]
+    for sf, tv in cases:
+        row = dict(base)
+        assert dl.apply_dividend_fields(row, sf, tv) is False
+        assert row == {**base, "Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
+
+    row = dict(base)  # แถว TV เป็น dict (key หาย) → อ่านไม่ได้ = null ปกติ
+    dl.apply_dividend_fields(row, None, {"name": "PTT"})
+    assert row == {**base, "Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
+
+
+def test_odd_values_are_null_not_errors():
+    row = {}
+    ok = dl.apply_dividend_fields(row, {"divYield": "n/a"}, ["PTT", 1, 2, 3, 4, 5, 6, 7, 8, 9, {"x": 1}, 10 ** 400])
+    assert ok is True
+    assert row == {"Div_Yield": None, "Div_Yield_Source": None, "Payout_Ratio": None}
+
+
+def test_dividend_fields_converter_guards():
+    assert cj.dividend_fields(Weird()) == (dict(cj.DIVIDEND_NULL), False)
+    div, ok = cj.dividend_fields({"Div_Yield": "abc", "Payout_Ratio": [1], "Div_Yield_Source": ["settrade"]})
+    assert ok and div == cj.DIVIDEND_NULL
+
+
+def test_old_csv_without_dividend_columns(tmp_path, monkeypatch, capsys):
+    csv = tmp_path / "daily_prices.csv"
+    pd.DataFrame([{"Ticker": "PTT", "PE_Ratio": 7.38, "ROE": 0.12, "PBV": 0.89, "EPS": 5.08}]).to_csv(
+        csv, index=False, encoding="utf-8-sig")
+    monkeypatch.setattr(cj, "DAILY_PRICES_FILE", csv)
+    out = cj.enrich_market_stage([{"Ticker": "PTT", "Stage": "Bull", "Price": 37.6}], cj.build_fundamentals_map())
+    assert out == [{"Ticker": "PTT", "Stage": "Bull", "Price": 37.6, "PE_Ratio": 7.38, "ROE": 0.12, "PBV": 0.89,
+                    "Div_Yield": None, "Payout_Ratio": None, "Div_Yield_Source": None}]
+    import json
+    json.dumps(out, allow_nan=False)  # เขียน market_stage.json ได้
+    assert "ปันผลผิดรูป" not in capsys.readouterr().out  # ไฟล์เก่า = ไม่ใช่ข้อผิดพลาด
