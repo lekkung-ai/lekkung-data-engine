@@ -417,6 +417,17 @@ jobs:
         timeout-minutes: 10
         run: python -X utf8 tools/scanner/build_rs_line.py
 
+      - name: TradingView scans (tv_scans.json)
+        if: steps.run_pipeline.outputs.non_trading != 'true'
+        # หน้า /scan-desk ของ stockdesk: 5 สูตรใน tools/scanner/scan_tv_sets.json (TradingView เท่านั้น ไม่ใช้ yfinance)
+        # + ราคา / EMA50 จาก data/history (cache เดิม) · หุ้นใน lekkung_daytrade.json ของรอบนี้รวมด้วย
+        # เขียน tv_scans.json + tv_scans_history.json (atomic) → step Copy JSON (cp *.json) พาไป stockdesk
+        # ประวัติสะสมอยู่ใน tv_scans_history.json ไฟล์เดียว จึงไม่ต้องอยู่ใน HISTORY_ALLOWLIST
+        # สูตรหนึ่งล้ม → ok=false + errors[] · สคริปต์ exit 0 เสมอ · ไม่มีไฟล์ใหม่ = stockdesk เก็บไฟล์เดิม
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -X utf8 tools/scanner/scan_tv_sets.py --stockdesk-dir stockdesk_repo
+
       - name: Setup Node 22 (index impact snapshot · strip-types)
         if: steps.run_pipeline.outputs.non_trading != 'true'
         continue-on-error: true

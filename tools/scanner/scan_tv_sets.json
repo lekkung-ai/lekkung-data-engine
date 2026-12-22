@@ -1,0 +1,100 @@
+[
+  {
+    "id": "th_efin_formula",
+    "label": "eFin",
+    "desc": "รายได้และกำไรโต, ROE เกิน 15%, ราคาเหนือ EMA10",
+    "market": "thailand",
+    "sort": {"sortBy": "name", "sortOrder": "asc"},
+    "primary_only": true,
+    "active_only": true,
+    "types": "common",
+    "exclude_preipo": false,
+    "post_filter": "avgval5",
+    "filter": [
+      {"left": "total_revenue_yoy_growth_fy", "operation": "greater", "right": 0},
+      {"left": "AvgValue.Traded_10d", "operation": "greater", "right": 5000000},
+      {"left": "return_on_equity_fy", "operation": "greater", "right": 15},
+      {"left": "close", "operation": "greater", "right": "EMA10"},
+      {"left": "price_earnings_ttm", "operation": "greater", "right": 0},
+      {"left": "net_income_yoy_growth_fq", "operation": "greater", "right": 0},
+      {"left": "market_cap_basic", "operation": "greater", "right": 3000000000},
+      {"left": "EMA50", "operation": "greater", "right": "EMA200"}
+    ]
+  },
+  {
+    "id": "th_quality_uptrend",
+    "label": "Runtrend",
+    "desc": "กำไรโต, ROE เกิน 15%, ราคาเหนือ SMA200 และ EMA10",
+    "market": "thailand",
+    "sort": {"sortBy": "market_cap_basic", "sortOrder": "desc"},
+    "primary_only": true,
+    "active_only": true,
+    "types": "common",
+    "exclude_preipo": true,
+    "filter": [
+      {"left": "price_earnings_ttm", "operation": "egreater", "right": 0},
+      {"left": "net_income_yoy_growth_fq", "operation": "greater", "right": 0},
+      {"left": "market_cap_basic", "operation": "in_range", "right": [50000000, 100000000000]},
+      {"left": "SMA200", "operation": "less", "right": "close"},
+      {"left": "TechRating_1D", "operation": "in_range", "right": ["Buy", "StrongBuy"]},
+      {"left": "Value.Traded|1W", "operation": "greater", "right": 5000000},
+      {"left": "EMA50", "operation": "egreater", "right": "EMA200"},
+      {"left": "total_revenue_yoy_growth_fy", "operation": "greater", "right": 0},
+      {"left": "close", "operation": "egreater", "right": "EMA10"},
+      {"left": "volume", "operation": "greater", "right": 500000},
+      {"left": "return_on_equity_fq", "operation": "greater", "right": 15}
+    ]
+  },
+  {
+    "id": "th_fin_and_volume",
+    "label": "Fin&Vol",
+    "desc": "รายได้โตเกิน 5%, กำไรโต, SMA150 เหนือ SMA200",
+    "market": "thailand",
+    "sort": {"sortBy": "market_cap_basic", "sortOrder": "desc"},
+    "primary_only": true,
+    "active_only": true,
+    "types": "common",
+    "exclude_preipo": false,
+    "filter": [
+      {"left": "price_earnings_ttm", "operation": "egreater", "right": 0},
+      {"left": "total_revenue_yoy_growth_fy", "operation": "greater", "right": 5},
+      {"left": "average_volume_10d_calc", "operation": "in_range", "right": [1000000, 50000000]},
+      {"left": "volume", "operation": "greater", "right": 1000000},
+      {"left": "net_income_yoy_growth_fq", "operation": "greater", "right": 0},
+      {"left": "SMA150", "operation": "egreater", "right": "SMA200"},
+      {"left": "market_cap_basic", "operation": "in_range", "right": [100000000, 300000000000]},
+      {"left": "SMA200", "operation": "less", "right": "close"},
+      {"left": "Recommend.All", "operation": "in_range", "right": [0.1, 1]}
+    ]
+  },
+  {
+    "id": "th_top_gainer_daytrade",
+    "label": "Top gainer",
+    "desc": "บวกเกิน 3.5% และซื้อขายเกิน 1 ล้านหุ้น",
+    "market": "thailand",
+    "sort": {"sortBy": "change", "sortOrder": "desc"},
+    "primary_only": true,
+    "active_only": true,
+    "types": "common",
+    "exclude_preipo": false,
+    "filter": [
+      {"left": "close", "operation": "greater", "right": 0.5},
+      {"left": "change", "operation": "greater", "right": 3.5},
+      {"left": "volume", "operation": "greater", "right": 1000000}
+    ]
+  },
+  {
+    "id": "th_52w_high",
+    "label": "52W high",
+    "desc": "แตะราคาสูงสุดในรอบ 52 สัปดาห์",
+    "market": "thailand",
+    "sort": {"sortBy": "change", "sortOrder": "desc"},
+    "primary_only": true,
+    "active_only": true,
+    "types": "common",
+    "exclude_preipo": false,
+    "filter": [
+      {"left": "price_52_week_high", "operation": "eless", "right": "high"}
+    ]
+  }
+]

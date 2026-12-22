@@ -1,0 +1,450 @@
+"""สแกน TradingView ตามสูตรใน scan_tv_sets.json → tv_scans.json + tv_scans_history.json (หน้า /scan-desk ของ stockdesk)
+
+สูตรคัดลอกจาก stock-collector scanners.json (payload ตรงกันทุกข้อ รวม base filter และ sort · fixtures/tv_sets_expected_payloads.json)
+เพิ่ม / แก้สูตร = แก้ scan_tv_sets.json อย่างเดียว · สูตร Mid-term ไม่สแกนที่นี่ (ใช้ lekkung_daytrade.json ของรอบเดียวกัน)
+
+tv_scans.json         ผลวันนี้ + ราคาปิด / EMA50 126 วันทำการ ของหุ้นที่ติดอย่างน้อย 1 สูตร (รวมหุ้นใน lekkung_daytrade.json)
+tv_scans_history.json รายชื่อย้อนหลังต่อสูตร: อ่านของเดิมจาก <stockdesk-dir>/data/scans แล้วแทนเฉพาะวันนี้
+
+TradingView ไม่ error เมื่อชื่อฟิลด์ผิด (คืน 0 ตัว / null เงียบ ๆ) จึงขอค่าฟิลด์ที่ใช้กรองกลับมาตรวจซ้ำทุกแถว
+และเมื่อได้ 0 ตัวจะยิงตรวจอีก 1 ครั้งว่าฟิลด์ทุกตัวมีค่าจริง · ไม่ผ่าน = สูตรนั้น ok=false (ไม่ใช่ "0 ตัว")
+สูตรหนึ่งล้มไม่ลากสูตรอื่น · exit 0 เสมอ · ไม่ใช้ yfinance (Yahoo โดนบล็อกใน CI)
+ระหว่าง 09:30–17:00 ของวันทำการ ราคาใน TradingView ยังไม่ปิด → ไม่เขียนไฟล์ (stockdesk เก็บไฟล์เดิม)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import sys
+import time
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pandas as pd
+import requests
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+_HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(_HERE.parents[1]), str(_HERE)]
+from config import HISTORY_DIR, RESULTS_DIR  # noqa: E402
+from scan_rs7 import read_set_index, read_stock  # noqa: E402
+from tools.core.set_holidays import is_trading_day, previous_trading_day  # noqa: E402
+
+CONFIG_FILE = _HERE / "scan_tv_sets.json"
+OUT_DIR = RESULTS_DIR / "output"
+SCANS_NAME = "tv_scans.json"
+HIST_NAME = "tv_scans_history.json"
+LEKKUNG_NAME = "lekkung_daytrade.json"
+BKK = timezone(timedelta(hours=7))
+
+SCAN_URL = "https://scanner.tradingview.com/{market}/scan"
+HEADERS = {"Origin": "https://www.tradingview.com", "Referer": "https://www.tradingview.com/"}
+TIMEOUT = 15
+RETRY_WAITS = (5, 15, 45)     # retry 3 ครั้ง
+TIME_BUDGET_SEC = 420         # เกินนี้ไม่รอ retry แล้ว — ต้องเขียนไฟล์ให้ทันก่อน timeout 10 นาทีของ step
+LIMIT = 500
+CHART_DAYS = 126
+EMA_SPAN = 50
+AVGVAL5_MIN = 5_000_000
+AVGVAL5_DAYS = 5
+
+INFO_COLUMNS = ["name", "description", "close", "change", "Value.Traded", "market_cap_basic",
+                "price_earnings_ttm", "price_52_week_high"]
+COMMON_STOCK = {"operator": "and", "operands": [
+    {"expression": {"left": "type", "operation": "equal", "right": "stock"}},
+    {"expression": {"left": "typespecs", "operation": "has", "right": ["common"]}},
+]}
+
+
+class ScanError(Exception):
+    """สูตรนี้ใช้ผลไม่ได้"""
+
+
+# ─────────────────────────────────────────────────────────── payload
+def load_config(path: Path = CONFIG_FILE) -> list[dict]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _field(x) -> str | None:
+    """ชื่อฟิลด์ฝั่งขวาของเงื่อนไข ("EMA200", "close") · ค่าคงที่ = None"""
+    return x if isinstance(x, str) else None
+
+
+def filter_fields(s: dict) -> list[str]:
+    out: list[str] = []
+    for f in s["filter"]:
+        for name in (f["left"], _field(f["right"])):
+            if name and name not in out:
+                out.append(name)
+    return out
+
+
+def _columns(s: dict) -> list[str]:
+    return INFO_COLUMNS + [c for c in filter_fields(s) if c not in INFO_COLUMNS]
+
+
+def _base(s: dict) -> dict:
+    """ส่วนที่ไม่ใช่เงื่อนไขของสูตร (ตลาด / ชนิดหุ้น)"""
+    if s.get("types", "common") != "common":
+        raise ScanError(f"types '{s['types']}' ไม่รองรับ (มีแต่ common)")
+    base = []
+    if s.get("primary_only", True):
+        base.append({"left": "is_primary", "operation": "equal", "right": True})
+    if s.get("active_only", True):
+        base.append({"left": "active_symbol", "operation": "equal", "right": True})
+    operands: list[dict] = [{"operation": COMMON_STOCK}]
+    if s.get("exclude_preipo"):
+        operands.append({"expression": {"left": "typespecs", "operation": "has_none_of", "right": ["pre-ipo"]}})
+    return {"filter": base, "filter2": {"operator": "and", "operands": operands}, "markets": [s["market"]],
+            "options": {"lang": "en"}, "symbols": {}}
+
+
+def build_payload(s: dict, limit: int = LIMIT) -> dict:
+    p = _base(s)
+    return {**p, "columns": _columns(s), "filter": p["filter"] + s["filter"], "range": [0, limit],
+            "sort": {"sortBy": s["sort"]["sortBy"], "sortOrder": s["sort"].get("sortOrder", "desc")}}
+
+
+# ─────────────────────────────────────────────────────────── TradingView
+class Client:
+    def __init__(self, sleep=time.sleep, clock=time.monotonic):
+        self.sleep, self.clock = sleep, clock
+        self.start = clock()
+        self.requests = 0
+
+    def post(self, market: str, payload: dict) -> dict:
+        last = "?"
+        for i in range(len(RETRY_WAITS) + 1):
+            if i:
+                wait = RETRY_WAITS[i - 1]
+                if self.clock() - self.start + wait > TIME_BUDGET_SEC:
+                    raise ScanError(f"หมดเวลา ({last})")
+                self.sleep(wait)
+            self.requests += 1
+            try:
+                r = requests.post(SCAN_URL.format(market=market), json=payload, headers=HEADERS, timeout=TIMEOUT)
+                if r.status_code != 200:
+                    last = f"HTTP {r.status_code}: {r.text[:150]}"
+                    continue
+                body = r.json()
+                if body.get("error"):
+                    last = f"TradingView error: {str(body['error'])[:150]}"
+                elif not isinstance(body.get("data"), list) or not isinstance(body.get("totalCount"), int):
+                    last = f"รูปคำตอบผิด: {str(body)[:150]}"
+                else:
+                    return body
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+        raise ScanError(f"ลอง {len(RETRY_WAITS) + 1} ครั้งไม่สำเร็จ ({last})")
+
+
+def _rows(body: dict, columns: list[str]) -> list[dict]:
+    rows = []
+    for item in body["data"]:
+        d = item.get("d") if isinstance(item, dict) else None
+        if not isinstance(d, list) or len(d) != len(columns):
+            raise ScanError(f"แถวคอลัมน์ไม่ครบ: {str(item)[:150]}")
+        rows.append(dict(zip(columns, d)))
+    return rows
+
+
+_COMPARE = {"greater": lambda a, b: a > b, "egreater": lambda a, b: a >= b,
+            "less": lambda a, b: a < b, "eless": lambda a, b: a <= b}
+
+
+def passes(row: dict, f: dict) -> bool:
+    left, op, right = row.get(f["left"]), f["operation"], f["right"]
+    if isinstance(right, str):
+        right = row.get(right)
+    if left is None or right is None:
+        return False
+    if op == "in_range":
+        if isinstance(right[0], str):
+            return left in right
+        return right[0] <= left <= right[1]
+    if op not in _COMPARE:
+        raise ScanError(f"operation '{op}' ยังตรวจซ้ำไม่ได้ — เพิ่มใน _COMPARE")
+    return _COMPARE[op](left, right)
+
+
+def check_rows(s: dict, rows: list[dict]) -> None:
+    """ค่าที่ TradingView คืนมาต้องผ่านเกณฑ์จริงทุกแถว"""
+    dead = [c for c in filter_fields(s) if all(r.get(c) is None for r in rows)]
+    if dead:
+        raise ScanError(f"ฟิลด์ {dead} เป็น null ทุกแถว — ชื่อฟิลด์เปลี่ยน?")
+    for r in rows:
+        for f in s["filter"]:
+            if not passes(r, f):
+                raise ScanError(f"{r['name']} ไม่ผ่านเกณฑ์ {f['left']} {f['operation']} {f['right']} "
+                                f"(ค่า {r.get(f['left'])}) — TradingView เมินตัวกรอง?")
+
+
+def run_scan(client: Client, s: dict) -> tuple[list[dict], int]:
+    columns = _columns(s)
+    body = client.post(s["market"], build_payload(s))
+    rows = _rows(body, columns)
+    if body["totalCount"] > len(rows):
+        raise ScanError(f"ได้ {len(rows)} จาก {body['totalCount']} ตัว — ผลไม่ครบ")
+    if rows:
+        check_rows(s, rows)
+    else:
+        # 0 ตัว: จริง หรือชื่อฟิลด์ผิด? ดูทั้งตลาดว่าฟิลด์ที่ใช้กรองมีค่าอยู่จริง
+        probe = _rows(client.post(s["market"], {**_base(s), "columns": columns, "range": [0, LIMIT],
+                                                "sort": {"sortBy": "market_cap_basic", "sortOrder": "desc"}}), columns)
+        dead = [c for c in filter_fields(s) if all(r.get(c) is None for r in probe)]
+        if dead:
+            raise ScanError(f"ได้ 0 ตัว และฟิลด์ {dead} เป็น null ทั้งตลาด — ชื่อฟิลด์เปลี่ยน?")
+    return rows, body["totalCount"]
+
+
+def fetch_info(client: Client, tickers: list[str]) -> list[dict]:
+    """ข้อมูลหุ้นที่ติดเฉพาะ lekkung_daytrade (ไฟล์นั้นไม่มีมูลค่าซื้อขาย / จุดสูงสุด 52 สัปดาห์)"""
+    body = client.post("thailand", {
+        "columns": INFO_COLUMNS, "markets": ["thailand"], "options": {"lang": "en"}, "symbols": {}, "range": [0, LIMIT],
+        "filter": [{"left": "is_primary", "operation": "equal", "right": True},
+                   {"left": "name", "operation": "in_range", "right": tickers}],
+        "sort": {"sortBy": "name", "sortOrder": "asc"}})
+    return _rows(body, INFO_COLUMNS)
+
+
+# ─────────────────────────────────────────────────────────── ราคา
+def closed_trade_date(now: datetime) -> date | None:
+    """วันทำการล่าสุดที่ปิดแล้ว ซึ่งตรงกับราคาใน TradingView ตอนนี้ · ระหว่างตลาดเปิด = None"""
+    now = now.astimezone(BKK)
+    d = now.date()
+    if is_trading_day(d):
+        if now.hour >= 17:
+            return d
+        if (now.hour, now.minute) >= (9, 30):
+            return None
+    return previous_trading_day(d)
+
+
+_SAFE = re.compile(r"^[A-Z0-9&.\-]+$")
+
+
+def load_prices(history_dir: Path, ticker: str) -> pd.DataFrame | None:
+    fp = history_dir / f"{ticker}.csv"
+    if not _SAFE.match(ticker) or not fp.exists():
+        return None
+    try:
+        df, _ = read_stock(fp)
+    except Exception:  # noqa: BLE001 — ไฟล์เสีย = ไม่มีข้อมูล
+        return None
+    if df is None or df.empty:
+        return None
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    return df
+
+
+def avgval5(prices: pd.DataFrame | None, sessions: pd.DatetimeIndex, trade_date: date) -> float | None:
+    """เฉลี่ย Close × Volume ของ 5 วันทำการที่ปิดก่อน trade_date · ขาดวันไหน = None"""
+    days = sessions[sessions < pd.Timestamp(trade_date)][-AVGVAL5_DAYS:]
+    if prices is None or len(days) < AVGVAL5_DAYS:
+        return None
+    d = prices.reindex(days)
+    v = (d["Close"] * d["Volume"]).to_numpy(dtype=float)
+    return float(v.mean()) if all(math.isfinite(x) for x in v) else None
+
+
+def _sig(x, digits: int = 4) -> float | None:
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x):
+        return None
+    if x == 0:
+        return 0.0
+    v = round(x, digits - 1 - math.floor(math.log10(abs(x))))
+    return int(v) if v == int(v) else v
+
+
+def _num(x, nd: int, scale: float = 1.0) -> float | None:
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return None
+    return round(x * scale, nd)
+
+
+def chart(prices: pd.DataFrame | None, dates: pd.DatetimeIndex) -> tuple[list, list]:
+    if prices is None:
+        return [None] * len(dates), [None] * len(dates)
+    ema = prices["Close"].ewm(span=EMA_SPAN, adjust=False, min_periods=EMA_SPAN).mean()
+    return ([_sig(v) for v in prices["Close"].reindex(dates)], [_sig(v) for v in ema.reindex(dates)])
+
+
+# ─────────────────────────────────────────────────────────── ประกอบไฟล์
+def read_lekkung(path: Path, trade_date: date) -> tuple[list[str], str | None]:
+    """ticker ใน lekkung_daytrade.json ของรอบเดียวกัน · ใช้ไม่ได้ → ([], เหตุผล)"""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        tickers = [str(r["Ticker"]) for r in d["data"]]
+        made = datetime.fromisoformat(d["generated_at"])
+    except Exception as e:  # noqa: BLE001
+        return [], f"อ่าน {path.name} ไม่ได้ ({type(e).__name__}: {e})"
+    if closed_trade_date(made) != trade_date:
+        return [], f"{path.name} เป็นของรอบอื่น ({d['generated_at']})"
+    return tickers, None
+
+
+def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: Path, trade_date: date,
+          now: datetime) -> dict:
+    errors: list[dict] = []
+    fail = lambda scan, e: errors.append({"scan": scan, "error": str(e)[:300]})  # noqa: E731
+    try:
+        idx = read_set_index(history_dir / "SET_INDEX.csv")["Close"].dropna()
+        idx = idx[idx.index <= pd.Timestamp(trade_date)]
+        if idx.empty or idx.index[-1].date() != trade_date:
+            fail("SET_INDEX", f"แท่งล่าสุด {idx.index[-1].date() if len(idx) else '-'} ไม่ใช่ {trade_date}")
+    except Exception as e:  # noqa: BLE001
+        idx = pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+        fail("SET_INDEX", f"อ่านไม่ได้ ({type(e).__name__}: {e})")
+
+    prices: dict[str, pd.DataFrame | None] = {}
+
+    def price_of(t: str) -> pd.DataFrame | None:
+        if t not in prices:
+            prices[t] = load_prices(history_dir, t)
+        return prices[t]
+
+    info: dict[str, dict] = {}
+    scans: dict[str, dict] = {}
+    for s in config:
+        entry = {"label": s["label"], "desc": s["desc"], "ok": False, "total": None, "tickers": []}
+        scans[s["id"]] = entry
+        try:
+            rows, total = run_scan(client, s)
+            if s.get("post_filter") == "avgval5":
+                kept = []
+                for r in rows:
+                    r["avgval5"] = avgval5(price_of(r["name"]), idx.index, trade_date)
+                    if r["avgval5"] is None or r["avgval5"] > AVGVAL5_MIN:
+                        kept.append(r)
+                rows = kept
+                entry["avgval5"] = {r["name"]: _num(r["avgval5"], 0) for r in rows}
+            elif s.get("post_filter"):
+                raise ScanError(f"post_filter '{s['post_filter']}' ไม่รู้จัก")
+            entry.update(ok=True, total=total, tickers=[r["name"] for r in rows])
+            info.update({r["name"]: r for r in rows})
+        except Exception as e:  # noqa: BLE001 — สูตรนี้ล้มสูตรเดียว
+            fail(s["id"], e if isinstance(e, ScanError) else f"{type(e).__name__}: {e}")
+
+    lekkung, why = read_lekkung(lekkung_file, trade_date)
+    if why:
+        fail("lekkung_daytrade", why)
+    extra = [t for t in dict.fromkeys(lekkung) if t not in info]
+    if extra:
+        info.update({t: {} for t in extra})
+        try:
+            info.update({r["name"]: r for r in fetch_info(client, extra) if r["name"] in info})
+        except Exception as e:  # noqa: BLE001
+            fail("lekkung_daytrade", f"ดึงข้อมูลหุ้นเพิ่มไม่ได้: {e}")
+
+    dates = idx.index[-CHART_DAYS:]
+    stocks = {}
+    for t in sorted(info):
+        r = info[t]
+        closes, ema = chart(price_of(t), dates)
+        stocks[t] = {"name": r.get("description"), "close": _num(r.get("close"), 4), "chg": _num(r.get("change"), 2),
+                     "value_mb": _num(r.get("Value.Traded"), 2, 1e-6), "mcap_mb": _num(r.get("market_cap_basic"), 0, 1e-6),
+                     "pe": _num(r.get("price_earnings_ttm"), 2), "high52": _num(r.get("price_52_week_high"), 4),
+                     "closes": closes, "ema50": ema}
+    return {"generated_at": now.astimezone(BKK).isoformat(timespec="seconds"), "trade_date": trade_date.isoformat(),
+            "scans": scans, "errors": errors, "dates": [d.strftime("%Y-%m-%d") for d in dates],
+            "set_close": [_num(float(v), 2) for v in idx.iloc[-CHART_DAYS:]], "stocks": stocks}
+
+
+def _valid_history(d) -> bool:
+    return isinstance(d, dict) and isinstance(d.get("scans"), dict) and all(
+        isinstance(days, dict) and all(isinstance(e, dict) and isinstance(e.get("tickers"), list) for e in days.values())
+        for days in d["scans"].values())
+
+
+def merge_history(previous: Path, out: dict) -> dict:
+    """ประวัติเดิม + ผลวันนี้ (แทนของวันเดียวกัน) · สูตรที่ล้มไม่แตะ · ไฟล์เดิมเสีย → ValueError"""
+    scans: dict = {}
+    if previous.exists():
+        try:
+            d = json.loads(previous.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"{previous.name} เดิมอ่านไม่ได้ ({type(e).__name__}) — ไม่เขียนทับ") from e
+        if not _valid_history(d):
+            raise ValueError(f"{previous.name} เดิมรูปแบบผิด — ไม่เขียนทับ")
+        scans = d["scans"]
+    for sid, s in out["scans"].items():
+        if s["ok"]:
+            days = {**scans.get(sid, {}), out["trade_date"]: {"src": "tv", "tickers": s["tickers"]}}
+            scans[sid] = dict(sorted(days.items()))
+    return {"generated_at": out["generated_at"], "scans": scans}
+
+
+# ─────────────────────────────────────────────────────────── เขียนไฟล์
+def _j(x) -> str:
+    return json.dumps(x, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _lines(d: dict) -> str:
+    return "{" + ("\n" + ",\n".join(f"{_j(k)}:{_j(v)}" for k, v in d.items()) + "\n" if d else "") + "}"
+
+
+def dump_scans(out: dict) -> str:
+    """หุ้นละบรรทัด — git เก็บส่วนต่างรายวันได้เล็ก"""
+    return _j({k: v for k, v in out.items() if k != "stocks"})[:-1] + ',"stocks":' + _lines(out["stocks"]) + "}\n"
+
+
+def dump_history(h: dict) -> str:
+    """วันละบรรทัด"""
+    scans = ",\n".join(f"{_j(sid)}:{_lines(days)}" for sid, days in h["scans"].items())
+    return f'{{"generated_at":{_j(h["generated_at"])},"scans":{{\n{scans}\n}}}}\n'
+
+
+def write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+def run(a: argparse.Namespace, now: datetime, client: Client) -> None:
+    trade_date = closed_trade_date(now)
+    if trade_date is None:
+        print("::warning::[TV scans] ตลาดยังไม่ปิด (09:30–17:00) — ไม่เขียนไฟล์")
+        return
+    out = build(load_config(a.config), client, a.history_dir, a.lekkung or a.out_dir / LEKKUNG_NAME, trade_date, now)
+    try:
+        history = merge_history(a.stockdesk_dir / "data" / "scans" / HIST_NAME, out)
+        write_atomic(a.out_dir / HIST_NAME, dump_history(history))
+    except Exception as e:  # noqa: BLE001
+        out["errors"].append({"scan": "history", "error": str(e)[:300]})
+    write_atomic(a.out_dir / SCANS_NAME, dump_scans(out))
+    for e in out["errors"]:
+        print(f"::warning::[TV scans] {e['scan']}: {e['error']}")
+    size = (a.out_dir / SCANS_NAME).stat().st_size / 1024
+    counts = " · ".join(f"{s['label']} {len(s['tickers']) if s['ok'] else 'ล้ม'}" for s in out["scans"].values())
+    print(f"✅ [TV scans] {out['trade_date']} · {counts} · {len(out['stocks'])} หุ้น · {size:.0f} KB · ยิง {client.requests} ครั้ง")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="สแกน TradingView ตาม scan_tv_sets.json")
+    ap.add_argument("--stockdesk-dir", type=Path, required=True, help="อ่านประวัติเดิมจาก <dir>/data/scans")
+    ap.add_argument("--history-dir", type=Path, default=HISTORY_DIR)
+    ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    ap.add_argument("--lekkung", type=Path, default=None, help="default <out-dir>/lekkung_daytrade.json")
+    ap.add_argument("--config", type=Path, default=CONFIG_FILE)
+    a = ap.parse_args(argv)
+    print("🔎 [TV scans] กำลังสแกน TradingView ...")
+    try:
+        run(a, datetime.now(BKK), Client())
+    except Exception as e:  # noqa: BLE001 — job ต้องไม่แดง
+        print(f"::warning::[TV scans] ล้มทั้งไฟล์ ({type(e).__name__}: {e}) — stockdesk เก็บไฟล์เดิม")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
