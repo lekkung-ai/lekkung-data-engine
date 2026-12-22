@@ -5,6 +5,9 @@
 
 tv_scans.json         ผลวันนี้ + ราคาปิด / EMA50 126 วันทำการ ของหุ้นที่ติดอย่างน้อย 1 สูตร
                       + หุ้นใน lekkung_daytrade.json + หุ้นที่หน้า /scanner รับ (SCANNER_FILES)
+                      + conditions: เงื่อนไขของสูตร + ค่าจริงของหุ้นที่ติด (ค่าที่ TradingView คืนมาอยู่แล้ว ไม่ยิงเพิ่ม)
+                      + scan_values: ค่าที่ lekkung / ppbp / breakout.json ไม่มี คิดจากไฟล์ราคาด้วยสูตรเดียวกับสแกนเจ้าของ
+                      สองส่วนนี้ใช้แสดงผลอย่างเดียว · ล้มแล้วผลสูตรเดิมอยู่ครบ
 tv_scans_history.json รายชื่อย้อนหลังต่อสูตร: อ่านของเดิมจาก <stockdesk-dir>/data/scans แล้วแทนเฉพาะวันนี้
                       ไฟล์เดิมหาย / เสีย → ไม่เขียน (กู้จาก git) · สร้างครั้งแรกด้วย --init-history
 
@@ -33,8 +36,9 @@ if hasattr(sys.stdout, "reconfigure"):
 
 _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE.parents[1]), str(_HERE)]
-from config import HISTORY_DIR, RESULTS_DIR  # noqa: E402
+from config import BASE_WINDOW, FLAT_SLOPE_RANGE, HISTORY_DIR, RESULTS_DIR  # noqa: E402
 from scan_rs7 import read_set_index, read_stock  # noqa: E402
+from utils import load_full_df, load_price_volume  # noqa: E402
 from tools.core.set_holidays import is_trading_day, previous_trading_day  # noqa: E402
 
 CONFIG_FILE = _HERE / "scan_tv_sets.json"
@@ -284,6 +288,102 @@ def chart(prices: pd.DataFrame | None, dates: pd.DatetimeIndex) -> tuple[list, l
     return ([_sig(v) for v in prices["Close"].reindex(dates)], [_sig(v) for v in ema.reindex(dates)])
 
 
+# ─────────────────────────────────────────────────────────── เงื่อนไข + ค่าจริง (หน้า /scan-desk "ติดเพราะอะไร")
+def _exact(x):
+    """6 หลักสำคัญ · ข้อความ (เรตติ้ง) คงเดิม · ใช้ไม่ได้ = None"""
+    return x if isinstance(x, str) else None if isinstance(x, bool) else _sig(x, 6)
+
+
+def scan_conditions(s: dict, rows: list[dict]) -> tuple[dict, list[str]]:
+    """{rules: [[ฟิลด์, เครื่องหมาย, เกณฑ์]], values: {ticker: [ค่า ตามลำดับ rules]}} · เกณฑ์เป็นฟิลด์ = [ซ้าย, ขวา]
+    ค่าที่ปัดแล้วต้องยังผ่านเกณฑ์ ไม่ผ่าน = null + เหตุผล"""
+    rules = list(s["filter"])
+    if s.get("post_filter") == "avgval5":
+        rules.append({"left": "avgval5", "operation": "greater", "right": AVGVAL5_MIN})
+    values, bad = {}, []
+    for r in rows:
+        out = []
+        for f in rules:
+            left, right = _exact(r.get(f["left"])), _field(f["right"])
+            short = {f["left"]: left, **({right: _exact(r.get(right))} if right else {})}
+            ok = passes(short, f)
+            if not ok and not (f["left"] == "avgval5" and left is None):   # avgval5 = null คือไม่มีไฟล์ราคา (หุ้นยังติดสูตร)
+                bad.append(f"{r['name']} {f['left']}")
+            out.append(None if not ok else [left, short[right]] if right else left)
+        values[r["name"]] = out
+    return {"rules": [[f["left"], f["operation"], f["right"]] for f in rules], "values": values}, bad
+
+
+def _last_day(df: pd.DataFrame) -> date:
+    return pd.to_datetime(df.iloc[-1, 0]).date()
+
+
+def lekkung_values(fp: Path, trade_date: date) -> dict:
+    """scan_lekkung_growth.scan_lekkung_growth ด่านราคา (สูตรอยู่ในลูป import ไม่ได้)"""
+    df = load_full_df(fp)
+    if _last_day(df) != trade_date:
+        raise ScanError(f"แท่งล่าสุด {_last_day(df)}")
+    df.columns = df.columns.str.strip()
+    close = df["Close"]
+    value = df["Value"] if "Value" in df.columns else close * df["Volume"]
+    ema = {n: float(close.ewm(span=n, adjust=False).mean().iloc[-1]) for n in (10, 50, 200)}
+    v = {"close": _exact(close.iloc[-1]), "avgval5": _exact(value.rolling(window=5).mean().iloc[-1]),
+         **{f"ema{n}": _exact(x) for n, x in ema.items()}}
+    if not (v["avgval5"] > 5_000_000 and v["close"] > v["ema10"] and v["ema50"] > v["ema200"]):
+        raise ScanError(f"ไม่ผ่านเกณฑ์ {v}")
+    return v
+
+
+def ppbp_values(fp: Path, trade_date: date) -> dict:
+    """scan_ppbp ข้อ 1: วันขึ้น (ค่าวอลุ่มมีใน ppbp.json แล้ว)"""
+    df = load_full_df(fp)
+    if _last_day(df) != trade_date:
+        raise ScanError(f"แท่งล่าสุด {_last_day(df)}")
+    v = {"open": _exact(df["Open"].iloc[-1]), "close": _exact(df["Close"].iloc[-1])}
+    if not v["close"] > v["open"]:
+        raise ScanError(f"ไม่ผ่านเกณฑ์ {v}")
+    return v
+
+
+def breakout_values(fp: Path, trade_date: date) -> dict:
+    """scan_accumulation_breakout ข้อ 2: ความชัน SMA150 เทียบ 20 แท่ง (iloc[-20]) · เกณฑ์ FLAT_SLOPE_RANGE จาก config"""
+    last = _last_day(load_full_df(fp))
+    price, _ = load_price_volume(fp, min_length=BASE_WINDOW)
+    if last != trade_date or price is None:
+        raise ScanError(f"แท่งล่าสุด {last} หรือราคาไม่ครบ {BASE_WINDOW} แท่ง")
+    sma = price.rolling(window=150).mean()
+    now, past = float(sma.iloc[-1]), float(sma.iloc[-20])
+    v = {"close": _exact(price.iloc[-1]), "sma150": _exact(now), "slope_pct": _exact((now - past) / past * 100)}
+    if not (-FLAT_SLOPE_RANGE <= v["slope_pct"] <= FLAT_SLOPE_RANGE and v["close"] > v["sma150"]):
+        raise ScanError(f"ไม่ผ่านเกณฑ์ {v}")
+    return v
+
+
+OWNER_VALUES = {"lekkung": lekkung_values, "ppbp": ppbp_values, "breakout": breakout_values}
+
+
+def owner_values(out_dir: Path, history_dir: Path, trade_date: date) -> tuple[dict, list[tuple[str, str]]]:
+    """{สแกน: {ticker: {ค่า}}} ของหุ้นในไฟล์สแกนรอบเดียวกัน · หุ้น / สแกนไหนใช้ไม่ได้ = ไม่ใส่ + เหตุผล"""
+    out, problems = {}, []
+    for scan, calc in OWNER_VALUES.items():
+        out[scan], bad = {}, []
+        try:
+            tickers = sorted(_scan_tickers(out_dir / f"{scan}.json", trade_date))
+        except Exception as e:  # noqa: BLE001
+            problems.append((scan, f"{type(e).__name__}: {e}"))
+            continue
+        for t in tickers:
+            try:
+                if not _SAFE.match(t):
+                    raise ScanError("ชื่อหุ้นผิดรูป")
+                out[scan][t] = calc(history_dir / f"{t}.csv", trade_date)
+            except Exception as e:  # noqa: BLE001
+                bad.append(f"{t} ({type(e).__name__}: {e})")
+        if bad:
+            problems.append((scan, f"ไม่ใส่ค่า {len(bad)} ตัว: {', '.join(bad)}"))
+    return out, problems
+
+
 # ─────────────────────────────────────────────────────────── ประกอบไฟล์
 def read_lekkung(path: Path, trade_date: date) -> tuple[list[str], str | None]:
     """ticker ใน lekkung_daytrade.json ของรอบเดียวกัน · ใช้ไม่ได้ → ([], เหตุผล)"""
@@ -353,7 +453,14 @@ def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: P
         return prices[t]
 
     info: dict[str, dict] = {}
+    value_errors: list[dict] = []   # แยกจาก errors: ผลสูตรถูกต้อง แค่ไม่มีค่าจริงให้แสดง
+
+    def no_value(scan: str, why) -> None:
+        value_errors.append({"scan": scan, "error": str(why)})
+        print(f"::warning::[TV scans] ค่าจริงของ {scan}: {why}")
+
     scans: dict[str, dict] = {}
+    conditions: dict[str, dict] = {}
     for s in config:
         entry = {"label": s["label"], "desc": s["desc"], "ok": False, "total": None, "tickers": []}
         scans[s["id"]] = entry
@@ -373,6 +480,13 @@ def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: P
             info.update({r["name"]: r for r in rows})
         except Exception as e:  # noqa: BLE001 — สูตรนี้ล้มสูตรเดียว
             fail(s["id"], e if isinstance(e, ScanError) else f"{type(e).__name__}: {e}")
+            continue
+        try:
+            conditions[s["id"]], bad = scan_conditions(s, rows)
+            if bad:
+                no_value(s["id"], f"ไม่ใส่ค่าที่ไม่ผ่านเกณฑ์: {', '.join(bad)}")
+        except Exception as e:  # noqa: BLE001 — ผลสูตรอยู่ครบ
+            no_value(s["id"], f"{type(e).__name__}: {e}")
 
     lekkung, why = read_lekkung(lekkung_file, trade_date)
     if why:
@@ -380,6 +494,13 @@ def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: P
     listed, problems = read_scanner_tickers(out_dir, trade_date)
     for name, why in problems:
         fail(name, why)
+    try:
+        scan_values, problems = owner_values(out_dir, history_dir, trade_date)
+        for name, why in problems:
+            no_value(name, why)
+    except Exception as e:  # noqa: BLE001 — ผลสูตรอยู่ครบ
+        scan_values = {}
+        no_value("ทุกสแกน", f"{type(e).__name__}: {e}")
     extra = [t for t in dict.fromkeys(lekkung + listed) if t not in info]
     if extra:
         info.update({t: {} for t in extra})
@@ -398,7 +519,7 @@ def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: P
                      "pe": _num(r.get("price_earnings_ttm"), 2), "high52": _num(r.get("price_52_week_high"), 4),
                      "closes": closes, "ema50": ema}
     return {"generated_at": now.astimezone(BKK).isoformat(timespec="seconds"), "trade_date": trade_date.isoformat(),
-            "scans": scans, "errors": errors, "dates": [d.strftime("%Y-%m-%d") for d in dates],
+            "scans": scans, "conditions": conditions, "scan_values": scan_values, "value_errors": value_errors, "errors": errors, "dates": [d.strftime("%Y-%m-%d") for d in dates],
             "set_close": [_num(float(v), 2) for v in idx.iloc[-CHART_DAYS:]], "stocks": stocks}
 
 

@@ -215,7 +215,7 @@ def test_unreadable_scan_file_is_skipped_with_warning(env, capsys):
     out, _, _ = go(env, FakeClient({}))
     assert [e["scan"] for e in out["errors"]] == ["sepa.json", "oneil.json", "rs7.json"]
     assert set(out["stocks"]) == {"AAA", "LEK", "SEP", "PPONLY"}
-    assert capsys.readouterr().out.count("::warning::") == 3
+    assert capsys.readouterr().out.count("::warning::") == 4               # + ค่าจริงของ PPBP (ไม่มีไฟล์ราคา)
 
 
 def test_all_timeouts_finish_within_budget(env, monkeypatch):
@@ -233,6 +233,75 @@ def test_all_timeouts_finish_within_budget(env, monkeypatch):
     out, hist, prev = go(env, tv.Client(sleep=tick, clock=lambda: t["now"]))
     assert 120 <= t["now"] <= 210
     assert not any(s["ok"] for s in out["scans"].values()) and "SEP" in out["stocks"]
+
+
+# ── เงื่อนไข + ค่าจริง
+def _bars(path: Path, n=260, close=None, open_=None, volume=1_000_000):
+    d = pd.bdate_range(end="2026-12-21", periods=n)
+    c = pd.Series(close if close is not None else [10 + i * 0.05 for i in range(n)])
+    pd.DataFrame({"Date": d.strftime("%Y-%m-%d"), "Open": c - 0.1 if open_ is None else open_, "High": c + 0.1,
+                  "Low": c - 0.2, "Close": c, "Volume": volume}).to_csv(path, index=False)
+    return c
+
+
+def test_conditions_carry_config_rules_and_passing_values(env):
+    c = FakeClient({"th_efin_formula": [good_row(EFIN, "AAA"), good_row(EFIN, "NOPRICE")]})
+    out, _, _ = go(env, c)
+    assert c.requests == 6 and out["value_errors"] == [] and list(out["conditions"]) == [s["id"] for s in CONFIG]
+    for s in CONFIG:
+        cond = out["conditions"][s["id"]]
+        want = [[f["left"], f["operation"], f["right"]] for f in s["filter"]]
+        assert cond["rules"][:len(want)] == want and set(cond["values"]) == set(out["scans"][s["id"]]["tickers"])
+        assert all(len(v) == len(cond["rules"]) for v in cond["values"].values())
+    efin = out["conditions"]["th_efin_formula"]
+    assert efin["rules"][-1] == ["avgval5", "greater", tv.AVGVAL5_MIN] and efin["values"]["NOPRICE"][-1] is None
+    pair = next(i for i, x in enumerate(efin["rules"]) if isinstance(x[2], str))
+    assert len(efin["values"]["AAA"][pair]) == 2
+
+
+def test_value_that_stops_passing_after_rounding_is_left_out():
+    vals, bad = tv.scan_conditions(HIGH52, [good_row(HIGH52, "AAA", high=1.0)])
+    assert vals["values"]["AAA"] == [None] and len(bad) == 1
+
+
+@pytest.mark.parametrize("broken", ["scan_conditions", "owner_values"])
+def test_value_failure_keeps_scan_results(env, monkeypatch, capsys, broken):
+    good, _, _ = go(env, FakeClient({}))
+    monkeypatch.setattr(tv, broken, lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    out, hist, _ = go(env, FakeClient({}))
+    assert out["scans"] == good["scans"] and out["stocks"] == good["stocks"] and out["errors"] == [] and hist.exists()
+    assert out["value_errors"] and "::warning::" in capsys.readouterr().out
+    assert not out["conditions" if broken == "scan_conditions" else "scan_values"]
+
+
+def _owner(env, scan, *tickers):
+    (env / "out" / f"{scan}.json").write_text(json.dumps([{"Ticker": t} for t in tickers]), encoding="utf-8")
+    vals, bad = tv.owner_values(env / "out", env / "history", DAY)
+    return vals[scan], bad
+
+
+def test_owner_values_match_scan_formulas(env):
+    c = _bars(env / "history" / "UP.csv")
+    v, bad = _owner(env, "lekkung", "UP")
+    assert bad == [] and v["UP"]["avgval5"] == pytest.approx((c * 1e6).tail(5).mean(), rel=1e-5)
+    assert v["UP"]["ema200"] == pytest.approx(c.ewm(span=200, adjust=False).mean().iloc[-1], rel=1e-5)
+    v, bad = _owner(env, "ppbp", "UP")
+    assert bad == [] and v["UP"]["close"] > v["UP"]["open"]
+    (env / "out" / "ppbp.json").write_text("[]", encoding="utf-8")
+    flat = _bars(env / "history" / "FLAT.csv", close=[10 + (i % 2) * 0.1 for i in range(260)])
+    v, bad = _owner(env, "breakout", "FLAT")
+    sma = flat.rolling(150).mean()
+    assert v["FLAT"]["slope_pct"] == pytest.approx((sma.iloc[-1] / sma.iloc[-20] - 1) * 100, abs=1e-5)
+
+
+def test_owner_value_not_passing_or_stale_is_left_out_with_reason(env):
+    _bars(env / "history" / "DOWN.csv", close=[30 - i * 0.05 for i in range(260)])
+    write_csv(env / "history" / "OLD.csv", SESSIONS[:-1], [10.0] * 5, [1] * 5)
+    for scan in tv.OWNER_VALUES:
+        v, bad = _owner(env, scan, *(["DOWN"] if scan != "ppbp" else []), "OLD", "NOFILE", "../X")
+        assert v == {} and [b[0] for b in bad] == [scan]
+        assert all(t in bad[0][1] for t in ("OLD", "NOFILE", "../X"))
+        (env / "out" / f"{scan}.json").write_text("[]", encoding="utf-8")
 
 
 # ── วันที่
