@@ -1,10 +1,12 @@
-"""สแกน TradingView ตามสูตรใน scan_tv_sets.json → tv_scans.json + tv_scans_history.json (หน้า /scan-desk ของ stockdesk)
+"""สแกน TradingView ตามสูตรใน scan_tv_sets.json → tv_scans.json + tv_scans_history.json (หน้า /scanner ของ stockdesk)
 
 สูตรคัดลอกจาก stock-collector scanners.json (payload ตรงกันทุกข้อ รวม base filter และ sort · fixtures/tv_sets_expected_payloads.json)
 เพิ่ม / แก้สูตร = แก้ scan_tv_sets.json อย่างเดียว · สูตร Mid-term ไม่สแกนที่นี่ (ใช้ lekkung_daytrade.json ของรอบเดียวกัน)
 
-tv_scans.json         ผลวันนี้ + ราคาปิด / EMA50 126 วันทำการ ของหุ้นที่ติดอย่างน้อย 1 สูตร (รวมหุ้นใน lekkung_daytrade.json)
+tv_scans.json         ผลวันนี้ + ราคาปิด / EMA50 126 วันทำการ ของหุ้นที่ติดอย่างน้อย 1 สูตร
+                      + หุ้นใน lekkung_daytrade.json + หุ้นที่หน้า /scanner รับ (SCANNER_FILES)
 tv_scans_history.json รายชื่อย้อนหลังต่อสูตร: อ่านของเดิมจาก <stockdesk-dir>/data/scans แล้วแทนเฉพาะวันนี้
+                      ไฟล์เดิมหาย / เสีย → ไม่เขียน (กู้จาก git) · สร้างครั้งแรกด้วย --init-history
 
 TradingView ไม่ error เมื่อชื่อฟิลด์ผิด (คืน 0 ตัว / null เงียบ ๆ) จึงขอค่าฟิลด์ที่ใช้กรองกลับมาตรวจซ้ำทุกแถว
 และเมื่อได้ 0 ตัวจะยิงตรวจอีก 1 ครั้งว่าฟิลด์ทุกตัวมีค่าจริง · ไม่ผ่าน = สูตรนั้น ok=false (ไม่ใช่ "0 ตัว")
@@ -40,13 +42,17 @@ OUT_DIR = RESULTS_DIR / "output"
 SCANS_NAME = "tv_scans.json"
 HIST_NAME = "tv_scans_history.json"
 LEKKUNG_NAME = "lekkung_daytrade.json"
+# ไฟล์สแกนของรอบเดียวกันที่ทำให้หุ้นขึ้นหน้า /scanner (+ CAN SLIM) → ให้มีกราฟ 6 เดือนด้วย
+SCANNER_FILES = ("sepa.json", "oliver_kell.json", "breakout.json", "lekkung.json", "ppbp.json", "oneil.json", "rs7.json")
+PPBP_NAME = "ppbp.json"       # PPBP อย่างเดียวไม่ขึ้น /scanner (ต้องผ่านกลยุทธ์อื่นด้วย)
+SCANNER_MIN_PRICE = 2         # = QS_MIN_PRICE ใน stockdesk lib/quantScanner.ts (ใช้เลือกว่าจะแนบราคาให้หุ้นไหนเท่านั้น)
 BKK = timezone(timedelta(hours=7))
 
 SCAN_URL = "https://scanner.tradingview.com/{market}/scan"
 HEADERS = {"Origin": "https://www.tradingview.com", "Referer": "https://www.tradingview.com/"}
 TIMEOUT = 15
 RETRY_WAITS = (5, 15, 45)     # retry 3 ครั้ง
-TIME_BUDGET_SEC = 420         # เกินนี้ไม่รอ retry แล้ว — ต้องเขียนไฟล์ให้ทันก่อน timeout 10 นาทีของ step
+TIME_BUDGET_SEC = 120         # เกินนี้ไม่รอ retry แล้ว — TradingView ล่มทั้งหมด = จบใน ~200 วินาที
 LIMIT = 500
 CHART_DAYS = 126
 EMA_SPAN = 50
@@ -203,7 +209,7 @@ def run_scan(client: Client, s: dict) -> tuple[list[dict], int]:
 
 
 def fetch_info(client: Client, tickers: list[str]) -> list[dict]:
-    """ข้อมูลหุ้นที่ติดเฉพาะ lekkung_daytrade (ไฟล์นั้นไม่มีมูลค่าซื้อขาย / จุดสูงสุด 52 สัปดาห์)"""
+    """ข้อมูลหุ้นที่ไม่ได้มาจาก 5 สูตร (ไฟล์สแกนไม่มีชื่อบริษัท / มูลค่าซื้อขาย / จุดสูงสุด 52 สัปดาห์) · 1 คำขอ"""
     body = client.post("thailand", {
         "columns": INFO_COLUMNS, "markets": ["thailand"], "options": {"lang": "en"}, "symbols": {}, "range": [0, LIMIT],
         "filter": [{"left": "is_primary", "operation": "equal", "right": True},
@@ -292,7 +298,41 @@ def read_lekkung(path: Path, trade_date: date) -> tuple[list[str], str | None]:
     return tickers, None
 
 
-def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: Path, trade_date: date,
+def _scan_tickers(path: Path, trade_date: date) -> set[str]:
+    """ticker ในไฟล์สแกน: [{Ticker}] · {data: [{Ticker}]} · rs7 {stocks: [{ticker}]} · ใช้ไม่ได้ → Exception"""
+    d = json.loads(path.read_text(encoding="utf-8"))
+    rows = d
+    if isinstance(d, dict):
+        if d.get("generated_at") and closed_trade_date(datetime.fromisoformat(d["generated_at"])) != trade_date:
+            raise ValueError(f"เป็นของรอบอื่น ({d['generated_at']})")
+        rows = d["stocks"] if "stocks" in d else d["data"]
+    return {str(r["Ticker"] if "Ticker" in r else r["ticker"]) for r in rows}
+
+
+def read_scanner_tickers(out_dir: Path, trade_date: date) -> tuple[list[str], list[tuple[str, str]]]:
+    """หุ้นที่หน้า /scanner รับ จากไฟล์สแกนรอบเดียวกัน · ไฟล์ไหนใช้ไม่ได้ → ข้ามไฟล์นั้น + เหตุผล"""
+    found: dict[str, set[str]] = {}
+    problems = []
+    for name in SCANNER_FILES:
+        try:
+            found[name] = _scan_tickers(out_dir / name, trade_date)
+        except Exception as e:  # noqa: BLE001
+            problems.append((name, f"ข้ามไฟล์นี้ ({type(e).__name__}: {e})"))
+    others = set().union(*(v for k, v in found.items() if k != PPBP_NAME))
+    # ppbp.json ใช้เองเฉพาะตอนไฟล์อื่นขาด (แยกไม่ได้ว่าหุ้น PPBP ผ่านกลยุทธ์อื่นไหม)
+    tickers = others | (found.get(PPBP_NAME, set()) if problems else set())
+    try:
+        d = json.loads((out_dir / "combined.json").read_text(encoding="utf-8"))
+        rows = d["data"] if isinstance(d, dict) else d
+        skip = {r["ticker"] for r in rows
+                if r.get("Is_Fund") is True or not isinstance(r.get("price"), (int, float)) or r["price"] < SCANNER_MIN_PRICE}
+    except Exception as e:  # noqa: BLE001
+        problems.append(("combined.json", f"ไม่ได้ตัดกองทุน / หุ้นต่ำกว่า {SCANNER_MIN_PRICE} บาท ({type(e).__name__}: {e})"))
+        skip = set()
+    return sorted(tickers - skip), problems
+
+
+def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: Path, out_dir: Path, trade_date: date,
           now: datetime) -> dict:
     errors: list[dict] = []
     fail = lambda scan, e: errors.append({"scan": scan, "error": str(e)[:300]})  # noqa: E731
@@ -337,13 +377,16 @@ def build(config: list[dict], client: Client, history_dir: Path, lekkung_file: P
     lekkung, why = read_lekkung(lekkung_file, trade_date)
     if why:
         fail("lekkung_daytrade", why)
-    extra = [t for t in dict.fromkeys(lekkung) if t not in info]
+    listed, problems = read_scanner_tickers(out_dir, trade_date)
+    for name, why in problems:
+        fail(name, why)
+    extra = [t for t in dict.fromkeys(lekkung + listed) if t not in info]
     if extra:
         info.update({t: {} for t in extra})
         try:
             info.update({r["name"]: r for r in fetch_info(client, extra) if r["name"] in info})
         except Exception as e:  # noqa: BLE001
-            fail("lekkung_daytrade", f"ดึงข้อมูลหุ้นเพิ่มไม่ได้: {e}")
+            fail("stock_info", f"ดึงข้อมูลหุ้นเพิ่มไม่ได้ (ยังมีกราฟราคา): {e}")
 
     dates = idx.index[-CHART_DAYS:]
     stocks = {}
@@ -365,9 +408,12 @@ def _valid_history(d) -> bool:
         for days in d["scans"].values())
 
 
-def merge_history(previous: Path, out: dict) -> dict:
-    """ประวัติเดิม + ผลวันนี้ (แทนของวันเดียวกัน) · สูตรที่ล้มไม่แตะ · ไฟล์เดิมเสีย → ValueError"""
+def merge_history(previous: Path, out: dict, init: bool = False) -> dict:
+    """ประวัติเดิม + ผลวันนี้ (แทนของวันเดียวกัน) · สูตรที่ล้มไม่แตะ · ไฟล์เดิมหาย (ไม่ได้สั่ง init) / เสีย → ValueError"""
     scans: dict = {}
+    if not previous.exists() and not init:
+        raise ValueError(f"{previous.name} เดิมหาย — ไม่เขียนประวัติ · กู้จาก git ของ stockdesk (data/scans/{previous.name}) "
+                         "· สร้างใหม่ครั้งแรกใช้ --init-history")
     if previous.exists():
         try:
             d = json.loads(previous.read_text(encoding="utf-8"))
@@ -416,9 +462,10 @@ def run(a: argparse.Namespace, now: datetime, client: Client) -> None:
     if trade_date is None:
         print("::warning::[TV scans] ตลาดยังไม่ปิด (09:30–17:00) — ไม่เขียนไฟล์")
         return
-    out = build(load_config(a.config), client, a.history_dir, a.lekkung or a.out_dir / LEKKUNG_NAME, trade_date, now)
+    out = build(load_config(a.config), client, a.history_dir, a.lekkung or a.out_dir / LEKKUNG_NAME,
+                a.out_dir, trade_date, now)
     try:
-        history = merge_history(a.stockdesk_dir / "data" / "scans" / HIST_NAME, out)
+        history = merge_history(a.stockdesk_dir / "data" / "scans" / HIST_NAME, out, a.init_history)
         write_atomic(a.out_dir / HIST_NAME, dump_history(history))
     except Exception as e:  # noqa: BLE001
         out["errors"].append({"scan": "history", "error": str(e)[:300]})
@@ -437,6 +484,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
     ap.add_argument("--lekkung", type=Path, default=None, help="default <out-dir>/lekkung_daytrade.json")
     ap.add_argument("--config", type=Path, default=CONFIG_FILE)
+    ap.add_argument("--init-history", action="store_true", help="สร้าง tv_scans_history.json ครั้งแรก (ไม่มีไฟล์เดิม)")
     a = ap.parse_args(argv)
     print("🔎 [TV scans] กำลังสแกน TradingView ...")
     try:

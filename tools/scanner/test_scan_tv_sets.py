@@ -59,15 +59,19 @@ def env(tmp_path):
     hist, out, sd = tmp_path / "history", tmp_path / "out", tmp_path / "sd"
     for d in (hist, out, sd / "data" / "scans"):
         d.mkdir(parents=True)
+    for name in tv.SCANNER_FILES:
+        (out / name).write_text(json.dumps({"generated_at": "2026-12-21T18:07:00+07:00", "stocks": []}
+                                           if name == "rs7.json" else []), encoding="utf-8")
+    (out / "combined.json").write_text('{"data": []}', encoding="utf-8")
     write_csv(hist / "SET_INDEX.csv", SESSIONS, [1400.0] * 6, [1] * 6)
     (out / tv.LEKKUNG_NAME).write_text(json.dumps(
         {"generated_at": "2026-12-21T18:05:00+07:00", "data": [{"Ticker": "LEK"}]}), encoding="utf-8")
     return tmp_path
 
 
-def go(env, client, now=NOW):
+def go(env, client, now=NOW, init=True):
     a = tv.argparse.Namespace(stockdesk_dir=env / "sd", history_dir=env / "history", out_dir=env / "out",
-                              lekkung=None, config=tv.CONFIG_FILE)
+                              lekkung=None, config=tv.CONFIG_FILE, init_history=init)
     tv.run(a, now, client)
     return (json.loads((env / "out" / tv.SCANS_NAME).read_text(encoding="utf-8")),
             env / "out" / tv.HIST_NAME, env / "sd" / "data" / "scans" / tv.HIST_NAME)
@@ -170,6 +174,67 @@ def test_broken_history_not_overwritten(env, bad):
     assert [e["scan"] for e in out["errors"]] == ["history"] and out["scans"]["th_52w_high"]["ok"]
 
 
+def test_missing_history_not_created_unless_init(env, capsys):
+    out, hist, prev = go(env, FakeClient({}), init=False)
+    assert not hist.exists() and not prev.exists() and out["scans"]["th_52w_high"]["ok"]
+    assert [e["scan"] for e in out["errors"]] == ["history"]
+    assert "::warning::[TV scans] history" in (log := capsys.readouterr().out) and "git" in log
+    _, hist, _ = go(env, FakeClient({}), init=True)
+    assert len(json.loads(hist.read_text(encoding="utf-8"))["scans"]) == 5
+
+
+# ── หุ้นที่หน้า /scanner รับ
+def _scanner_files(env):
+    o = env / "out"
+    put = lambda name, d: (o / name).write_text(json.dumps(d), encoding="utf-8")  # noqa: E731
+    put("sepa.json", [{"Ticker": "SEP"}, {"Ticker": "FUND"}, {"Ticker": "PENNY"}, {"Ticker": "AAA"}])
+    put("oneil.json", [{"Ticker": "ONE"}])
+    put("ppbp.json", [{"Ticker": "SEP"}, {"Ticker": "PPONLY"}])
+    put("rs7.json", {"generated_at": "2026-12-21T18:07:00+07:00", "stocks": [{"ticker": "RSX"}]})
+    put("combined.json", {"data": [{"ticker": "SEP", "price": 5.0}, {"ticker": "FUND", "price": 9.0, "Is_Fund": True},
+                                   {"ticker": "PENNY", "price": 1.99}]})
+    return put
+
+
+def test_scanner_stocks_included_with_one_extra_request(env):
+    _scanner_files(env)
+    write_csv(env / "history" / "SEP.csv", SESSIONS, [10.0] * 6, [1000] * 6)
+    c = FakeClient({})
+    out, _, _ = go(env, c)
+    assert set(out["stocks"]) == {"AAA", "LEK", "SEP", "ONE", "RSX"}      # ไม่มีกองทุน / ต่ำกว่า 2 บาท / PPBP อย่างเดียว
+    assert out["stocks"]["SEP"]["closes"] == [10] * 6 and out["stocks"]["SEP"]["name"] == "SEP PCL"
+    assert c.requests == 6 and out["errors"] == []                         # 5 สูตร + fetch_info 1 ครั้ง
+    assert all("SEP" not in s["tickers"] for s in out["scans"].values())   # ไม่ปนเข้าผลสูตร
+
+
+def test_unreadable_scan_file_is_skipped_with_warning(env, capsys):
+    put = _scanner_files(env)
+    (env / "out" / "sepa.json").write_text("{broken", encoding="utf-8")
+    (env / "out" / "oneil.json").unlink()
+    put("rs7.json", {"generated_at": "2026-12-18T18:07:00+07:00", "stocks": [{"ticker": "RSX"}]})
+    out, _, _ = go(env, FakeClient({}))
+    assert [e["scan"] for e in out["errors"]] == ["sepa.json", "oneil.json", "rs7.json"]
+    assert set(out["stocks"]) == {"AAA", "LEK", "SEP", "PPONLY"}
+    assert capsys.readouterr().out.count("::warning::") == 3
+
+
+def test_all_timeouts_finish_within_budget(env, monkeypatch):
+    """TradingView timeout ทุกคำขอ: จบใน ~200 วินาที (นาฬิกาจำลอง) และยังเขียน tv_scans.json"""
+    t = {"now": 0.0}
+
+    def tick(sec):
+        t["now"] += sec
+
+    def post(*a, **k):
+        tick(k["timeout"])
+        raise tv.requests.Timeout("x")
+    monkeypatch.setattr(tv.requests, "post", post)
+    _scanner_files(env)
+    out, hist, prev = go(env, tv.Client(sleep=tick, clock=lambda: t["now"]))
+    assert 120 <= t["now"] <= 210
+    assert not any(s["ok"] for s in out["scans"].values()) and "SEP" in out["stocks"]
+
+
 # ── วันที่
 @pytest.mark.parametrize("hm, d, want", [
     ((18, 0), 21, date(2026, 12, 21)), ((9, 0), 22, date(2026, 12, 21)), ((11, 0), 22, None),
@@ -181,7 +246,7 @@ def test_closed_trade_date(hm, d, want):
 
 def test_no_files_while_market_open(env):
     a = tv.argparse.Namespace(stockdesk_dir=env / "sd", history_dir=env / "history", out_dir=env / "out",
-                              lekkung=None, config=tv.CONFIG_FILE)
+                              lekkung=None, config=tv.CONFIG_FILE, init_history=False)
     c = FakeClient({})
     tv.run(a, datetime(2026, 12, 21, 14, 0, tzinfo=tv.BKK), c)
     assert c.requests == 0 and not (env / "out" / tv.SCANS_NAME).exists()
