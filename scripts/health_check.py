@@ -71,6 +71,10 @@ working tree) + SET_INDEX.csv / ไฟล์หุ้นใน HISTORY_DIR ข�
       (is_fund_ticker) ไม่นับ · ข้ามวันตลาดไม่เปิด · ไม่มีไฟล์ = WARN
       (2026-12-11..17: CLV (เดิม KOOL) หายจากทุกสแกน 5 รอบโดยไม่มีข้อไหนเตือน — Yahoo ยังไม่ย้ายประวัติมาชื่อใหม่ ·
       แก้ด้วย data/scans/ticker_renames.json + tools/core/ticker_renames.py)
+  H19 สูตร RS มาจาก lekkung-core (packages/core): data/meta/core_status.json (step "Install lekkung-core" เขียน
+      core_install · 3_calculate_rs.py เติม rs_impl) · ติดตั้งไม่สำเร็จ หรือ rs_impl = legacy (ใช้สูตรสำรอง
+      tools/core/_rs_score_legacy.py) → FAIL ข้อความชัด (ตัวเลข RS ยังเท่าเดิม แต่ต้องแก้ก่อนลบสูตรสำรอง)
+      · ไม่มีไฟล์ = FAIL · วันตลาดไม่เปิด (3_calculate_rs ไม่ได้รัน) ตรวจแค่ core_install
 
 วันที่ตลาดไม่เปิด (--non-trading-day = run_all.py ข้ามทั้งรอบ "NON_TRADING_DAY"): ไม่มีอะไรถูก
 copy / push ในรอบนั้น → ข้อที่เทียบกับ "run นี้" (H3 generated_at ของ run นี้, H4 combined.json เทียบ
@@ -104,7 +108,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT))
-from config import HISTORY_DIR, PRICE_FRESHNESS_FILE, RESULTS_DIR  # noqa: E402
+from config import CORE_STATUS_FILE, HISTORY_DIR, PRICE_FRESHNESS_FILE, RESULTS_DIR  # noqa: E402
 from tools.core import price_freshness, price_gaps  # noqa: E402
 from tools.core.set_holidays import SPECIAL as SET_SPECIAL, _HOLIDAYS as SET_HOLIDAYS, non_trading_warning  # noqa: E402
 from tools.core.sec_freshness import SEC_MAX_TRADING_DAYS, has_real_rows, sec_due_date, sec_status  # noqa: E402
@@ -627,6 +631,32 @@ def check_h14_weekday_skip(today: date) -> List[Result]:
     return [("H14", "NON_TRADING_DAY on a weekday is a listed SET holiday", WARN, msg)]
 
 
+def check_h19(path: Path, non_trading_day: bool = False) -> List[Result]:
+    """lekkung-core ติดตั้งได้ และ 3_calculate_rs ใช้สูตรจาก core (ไม่ใช่สูตรสำรอง legacy)"""
+    title = "RS formula comes from lekkung-core (packages/core)"
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as e:
+        return [("H19", title, False, f"{path.name} not found / not readable ({e.__class__.__name__}) - "
+                                      "step \"Install lekkung-core\" did not run")]
+    install, impl = d.get("core_install"), d.get("rs_impl")
+    if install != "success":
+        return [("H19", title, False,
+                 f"ติดตั้ง lekkung-core ไม่ได้ (core_install={install}) - รอบนี้ใช้สูตรสำรองในเครื่อง "
+                 "ตัวเลขยังเหมือนเดิม แต่ต้องแก้ก่อนลบสูตรสำรอง (ดู log step \"Install lekkung-core\")")]
+    if impl is None:
+        if non_trading_day:
+            return [("H19", title, True, "core_install=success (non-trading day, 3_calculate_rs did not run)")]
+        return [("H19", title, False, "3_calculate_rs.py did not record rs_impl in core_status.json")]
+    if impl == "legacy":
+        return [("H19", title, False,
+                 "3_calculate_rs ใช้สูตรสำรอง (tools/core/_rs_score_legacy.py) เพราะ import lekkung_core ไม่ได้ - "
+                 "ตัวเลขยังเหมือนเดิม แต่ต้องแก้ก่อนลบสูตรสำรอง")]
+    return [("H19", title, True, f"{impl} ({d.get('core_source', 'packages/core')})")]
+
+
 # H18 — universe รอบนี้ (1_get_symbols.py) / หุ้นประวัติสั้น (2_download_history.py)
 SYMBOLS_CSV = RESULTS_DIR / "active_symbols.csv"
 SHORT_HISTORY_JSON = RESULTS_DIR / "short_history.json"
@@ -767,6 +797,8 @@ def main() -> int:
                     help="price_freshness.json written by 2_download_history this run (H14)")
     ap.add_argument("--price-gaps-file", type=Path, default=PRICE_GAPS_JSON,
                     help="price_gaps.json written by 2_download_history this run (H16)")
+    ap.add_argument("--core-status-file", type=Path, default=CORE_STATUS_FILE,
+                    help="core_status.json written by step Install lekkung-core + 3_calculate_rs this run (H19)")
     ap.add_argument("--symbols-file", type=Path, default=SYMBOLS_CSV,
                     help="active_symbols.csv written by 1_get_symbols this run (H18)")
     ap.add_argument("--short-history-file", type=Path, default=SHORT_HISTORY_JSON,
@@ -827,6 +859,7 @@ def main() -> int:
     if not args.non_trading_day:
         results += check_h18(git, args.symbols_file, args.price_freshness_file, args.short_history_file,
                              args.history_dir, ref)
+    results += check_h19(args.core_status_file, args.non_trading_day)
     if args.non_trading_day:
         results += check_h14_weekday_skip(args.today or datetime.now(BANGKOK_TZ).date())
 
