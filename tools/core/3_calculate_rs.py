@@ -11,8 +11,8 @@ import pandas as pd
 
 # 🔌 เชื่อมต่อ config.py
 sys.path.append(str(Path(__file__).resolve().parents[2]))
-from config import HISTORY_DIR, RS_FILE
-from tools.core.rs_score import load_close_series, rs_raw, rs_ratings  # สูตร RS ที่เดียว (scan_rs7 ใช้ร่วม)
+from config import CORE_STATUS_FILE, HISTORY_DIR, RS_FILE
+from tools.core.rs_score import RS_IMPL, load_close_series, record_rs_impl, rs_raw, rs_ratings  # สูตร RS ที่เดียว (scan_rs7 ใช้ร่วม)
 from tools.scanner.utils import iter_stock_files, load_fund_tickers
 
 
@@ -21,7 +21,8 @@ def calculate_rs():
         print("❌ ไม่พบโฟลเดอร์ history กรุณารัน Step 2 ก่อนครับ")
         return
 
-    print("🧮 กำลังคำนวณ RS Score จากไฟล์ Local...")
+    print(f"🧮 กำลังคำนวณ RS Score จากไฟล์ Local... (สูตร: {RS_IMPL})")
+    record_rs_impl(CORE_STATUS_FILE)  # health_check H19: legacy = import lekkung_core ไม่ได้
     rs_data = []
 
     # วนลูปอ่านไฟล์ CSV ในโฟลเดอร์ HISTORY_DIR
