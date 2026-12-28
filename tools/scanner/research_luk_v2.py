@@ -4,7 +4,8 @@
 
 point-in-time เหมือน backfill_hits.py: ทุกวันใช้แท่ง ≤ วันนั้น และ RS Rating ของวันนั้น (rs_rating_history)
 ลำดับงาน: เลือกกฎจาก 70% แรก (simulate ถูกตัดข้อมูลที่เส้นแบ่ง จึงมองไม่เห็น 30% หลัง) → เขียนไฟล์ล็อกกฎ →
-เปิดดู 30% หลังครั้งเดียว (open_holdout) · --select-only = หยุดก่อนเปิด 30% หลัง
+เปิดดู 30% หลังครั้งเดียว (open_holdout) เฉพาะเมื่อสั่ง --open-holdout และกฎที่ล็อกมีค่าเฉลี่ยหลังต้นทุนใน 70% แรกเป็นบวก
+(holdout_status) · ค่าเริ่มต้น = ไม่เปิด · ตารางวินิจฉัยคิดหลังเลือกกฎเสร็จแล้ว จาก 70% แรกเท่านั้น ไม่มีผลต่อการเลือก
 
 ข้อตกลงที่โค้ดนี้ใช้ (ผู้ใช้ตัดสิน 2026-12-29 หรือมาจากคำสั่งงาน) อยู่ใน ASSUMPTIONS ซึ่งพิมพ์ลงรายงานด้วย
 """
@@ -265,7 +266,9 @@ def run_trade(x: dict, j: int, fill: float, stop: float, entry: str, exit_: str,
         legs.append((left, x["c"][k]))
     sells = [(w, step_down(p, SLIP_TICKS)) for w, p in legs]
     net = sum(w * (p / buy - 1) for w, p in sells) * 100 - cost
+    gross = sum(w * (p / fill - 1) for w, p in legs) * 100       # ราคาก่อน slippage ทั้งสองฝั่ง ไม่หักค่าคอม
     return {"exit_i": k, "buy": buy, "sell": sum(w * p for w, p in sells), "stop": stop, "net": net,
+            "gross": gross, "fill": fill,
             "r": net / (risk / buy * 100), "days": k - j, "reason": reason, "partial": len(legs) > 1,
             "open": reason == "open", "first_day_stop": reason in ("stop", "stop_gap") and k == first}
 
@@ -292,6 +295,7 @@ def walk(panel: Panel, cands: list, entry: str, exit_: str, last: int, cost: flo
             tr = run_trade(x, j, fill, stop, entry, exit_, last, cost)
             busy = math.inf if tr["open"] else tr["exit_i"]
             out.append({"symbol": t, "market": panel.market_of(t), "signal_d": d, "entry_d": int(x["ci"][j]),
+                        "sig_below_ema9": bool(x["c"][i] < x["e9"][i]),
                         "exit_d": int(x["ci"][tr["exit_i"]]), "stop_pct": (ref - stop) / ref * 100, **tr})
     return sorted(out, key=lambda r: (r["entry_d"], r["symbol"]))
 
@@ -362,6 +366,24 @@ def select_rule(panel: Panel, split: int, cost: float, log=print) -> dict:
     return {"stage1": stage1, "stage1_winner": pick(stage1), "stage2": stage2, "winner": best}
 
 
+def holdout_status(winner: dict | None, want_open: bool) -> str:
+    """ด่านก่อนเปิด 30% หลัง: no_rule / failed_selection / not_requested / open"""
+    if winner is None:
+        return "no_rule"
+    if not winner["stats"]["avg"] > 0:
+        return "failed_selection"
+    return "open" if want_open else "not_requested"
+
+
+def diagnose(panel: Panel, sel: dict, split: int, cost: float) -> dict:
+    """ตัวเทียบ Top 30 ของ 9 แบบใน 70% แรก (วินิจฉัยเท่านั้น) · ไม้ที่ถือคร่อมเส้นแบ่งไม่นับ เหมือนฝั่งกฎ"""
+    out = {}
+    for r in sel["stage1"]:
+        ts = simulate_control(panel, r["rule"], r["trades"], split - 1, cost)
+        out[r["rule"]] = [t for t in ts if not t["open"]]
+    return {"control": out}
+
+
 def judge(rule: Rule, s: dict, ctrl: dict, a3: dict | None) -> dict:
     pos = lambda v: v is not None and v > 0  # noqa: E731
     checks = [
@@ -420,13 +442,95 @@ def _by_market(trades: list[dict]) -> dict:
             if m != "ไม่ทราบ" or any(t["market"] == m for t in trades)}
 
 
-def build_report(meta: dict, sel: dict, hold: dict | None) -> str:
+PRICE_BUCKETS = (("ต่ำกว่า 5", 0, 5), ("5-10", 5, 10), ("10-25", 10, 25), ("25-100", 25, 100), ("100 ขึ้นไป", 100, math.inf))
+REASONS = {"stop": "stop", "ema": "EMA", "stop_gap": "เปิดข้าม stop"}
+
+
+def variants(sel: dict) -> list[dict]:
+    """ทุกแบบที่ทดสอบ ไม่ซ้ำ ตามลำดับที่ทดสอบ"""
+    out = {}
+    for r in sel["stage1"] + [q for st in sel["stage2"] for q in st["rows"]]:
+        out.setdefault(r["rule"], r)
+    return list(out.values())
+
+
+def price_bucket(t: dict) -> str:
+    return next(name for name, lo, hi in PRICE_BUCKETS if lo <= t["fill"] < hi)
+
+
+def half_year(meta: dict, t: dict) -> str:
+    d = meta["cal"][t["entry_d"]]
+    return f"{d[:4]} ครึ่ง{'แรก' if int(d[5:7]) <= 6 else 'หลัง'}"
+
+
+def _mean(ts: list[dict], key: str) -> float | None:
+    return float(np.mean([t[key] for t in ts])) if ts else None
+
+
+def _matrix(rows: list[dict], cols: list[str], key_fn, field: str = "net") -> list[str]:
+    """แถว = แบบ · ช่อง = ค่าเฉลี่ย (จำนวนไม้)"""
+    out = ["| แบบ | " + " | ".join(cols) + " |", "|---|" + "---:|" * len(cols)]
+    for r in rows:
+        g = defaultdict(list)
+        for t in r["used"]:
+            g[key_fn(t)].append(t)
+        out.append(f"| {r['rule'].name} | " + " | ".join(
+            f"{_p(_mean(g[c], field))} ({len(g[c])})" if g[c] else "–" for c in cols) + " |")
+    return out
+
+
+def diagnostics_section(meta: dict, sel: dict, diag: dict) -> list[str]:
+    rows = variants(sel)
+    out = ["## ตารางวินิจฉัย (ช่วงเลือกกฎ 70% แรกเท่านั้น ไม่ได้ใช้เลือกกฎ)", "",
+           "ชื่อแบบเรียงเป็น จุดเข้า+stop+วิธีออก+ตลาด+กลุ่ม+ADR · ตัวเลขในวงเล็บ = จำนวนไม้ "
+           "· ช่องที่มีไม่กี่ไม้เชื่อถือได้น้อย", "",
+           "### ก่อนและหลังหักต้นทุน", "",
+           "ก่อนหัก = ไม่คิดค่าคอมและ slippage โดยใช้ไม้ชุดเดียวกันและขายวันเดียวกัน", "",
+           "| แบบ | ไม้ | เฉลี่ยก่อนหัก | เฉลี่ยหลังหัก | ต้นทุนเฉลี่ยต่อไม้ |", "|---|---:|---:|---:|---:|"]
+    for r in rows:
+        g, n = _mean(r["used"], "gross"), _mean(r["used"], "net")
+        out.append(f"| {r['rule'].name} | {len(r['used'])} | {_p(g)} | {_p(n)} | "
+                   f"{'–' if g is None else f'{g - n:.2f}%'} |")
+    cols = [b[0] for b in PRICE_BUCKETS]
+    out += ["", "### แยกตามราคาหุ้นที่ซื้อ (บาท ราคาปรับปันผล)", "", "เฉลี่ยหลังหักต้นทุน", "",
+            *_matrix(rows, cols, price_bucket), "", "เฉลี่ยก่อนหักต้นทุน", "",
+            *_matrix(rows, cols, price_bucket, "gross"), "",
+            "### แยกตามเหตุผลที่ออก (เฉลี่ยหลังหักต้นทุน)", "",
+            "EMA = ขายราคาเปิดหลังปิดใต้เส้น แม้วันนั้นจะเปิดต่ำกว่า stop ด้วยก็นับเป็น EMA", "",
+            *_matrix(rows, list(REASONS.values()), lambda t: REASONS[t["reason"]]), "",
+            "### A2 และ A3: วันสัญญาณปิดต่ำกว่าหรือเหนือ EMA9 (เฉลี่ยหลังหักต้นทุน)", "",
+            *_matrix([r for r in rows if r["rule"].entry != "A1"], ["ปิดต่ำกว่า EMA9", "ปิดเหนือ EMA9"],
+                     lambda t: "ปิดต่ำกว่า EMA9" if t["sig_below_ema9"] else "ปิดเหนือ EMA9"), "",
+            "### แยกรายครึ่งปีตามวันที่ซื้อ (เฉลี่ยหลังหักต้นทุน)", "",
+            f"ช่วงเลือกกฎเริ่ม {meta['cal'][meta['start']]} และจบ {meta['cal'][meta['split'] - 1]} "
+            "ครึ่งปีแรกสุดและท้ายสุดจึงไม่เต็ม", "",
+            *_matrix(rows, list(dict.fromkeys(half_year(meta, t) for t in sorted(
+                (t for r in rows for t in r["used"]), key=lambda t: t["entry_d"]))),
+                     lambda t: half_year(meta, t)), "",
+            "### เทียบกับการซื้อ Top 30 ในวันเดียวกันโดยไม่ดู setup (9 แบบ)", "",
+            "| แบบ | ไม้ของกฎ | กฎ เฉลี่ยหลังหัก | ไม้ของ Top 30 | Top 30 เฉลี่ยหลังหัก | กฎดีกว่า Top 30 | "
+            "Top 30 เฉลี่ยก่อนหัก | Top 30 win rate |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for r in sel["stage1"]:
+        c, a = diag["control"][r["rule"]], r["stats"]["avg"]
+        s = stats(c)
+        gap = "–" if a is None or s["avg"] is None else f"{a - s['avg']:+.2f}"
+        win = "–" if s["win"] is None else f"{s['win']:.1f}%"
+        out.append(f"| {r['rule'].entry}+{r['rule'].stop} | {r['stats']['n']} | {_p(a)} | {s['n']} | {_p(s['avg'])} | "
+                   f"{gap} | {_p(_mean(c, 'gross'))} | {win} |")
+    return out + [""]
+
+
+def build_report(meta: dict, sel: dict, hold: dict | None, diag: dict | None = None) -> str:
     day = lambda i: meta["cal"][i]  # noqa: E731
     split, start, last = meta["split"], meta["start"], len(meta["cal"]) - 1
     w = sel["winner"]
     out = []
     if w is None:
         out += ["# ผลสรุป: ข้อมูลไม่พอ", "", "ไม่มีแบบไหนใน 9 แบบที่มีถึง 100 ไม้ในช่วงเลือกกฎ จึงไม่ได้เปิดดูช่วงตรวจ"]
+    elif not w["stats"]["avg"] > 0:
+        out += ["# ผลสรุป: ไม่ผ่านตั้งแต่ช่วงเลือกกฎ", "",
+                f"กฎสุดท้ายหลังขั้นที่ 2 มีค่าเฉลี่ยหลังต้นทุน {_p(w['stats']['avg'])} ต่อไม้ใน 70% แรก ซึ่งไม่เป็นบวก "
+                "จึงไม่เปิดดู 30% หลัง"]
     elif hold is None:
         out += ["# ยังไม่ได้เปิดดูช่วงตรวจ (โหมดเลือกกฎอย่างเดียว)"]
     else:
@@ -439,8 +543,6 @@ def build_report(meta: dict, sel: dict, hold: dict | None) -> str:
     if w:
         out += ["**กฎที่ถูกเลือก** (ล็อกก่อนเปิดดูช่วงตรวจ): " + " · ".join(
             f"{c} {LABELS[c]}" for c in asdict(w["rule"]).values()), ""]
-        if w["stats"]["avg"] <= 0:
-            out += [f"กฎนี้ดีที่สุดในตัวเลือกทั้งหมด แต่ในช่วงเลือกกฎเองก็ยังขาดทุนเฉลี่ย {_p(w['stats']['avg'])} ต่อไม้", ""]
 
     out += ["## ข้อมูลที่ใช้", "", "| เรื่อง | ค่า |", "|---|---|",
             f"| ช่วงวันที่ทดสอบ | {day(start)} ถึง {day(last)} |",
@@ -487,12 +589,11 @@ def build_report(meta: dict, sel: dict, hold: dict | None) -> str:
                 out.append(_row(f"{code} {LABELS[code]}{star}", r["stats"]))
             out.append("")
 
+    if diag:
+        out += diagnostics_section(meta, sel, diag)
     out += ["## แยก SET กับ mai (ดูประกอบเท่านั้น ไม่ได้ใช้เลือกกฎ)", "", "ช่วงเลือกกฎ", "", *HEAD]
-    seen = set()
-    for r in sel["stage1"] + [q for st in sel["stage2"] for q in st["rows"]]:
-        if r["rule"] not in seen:
-            seen.add(r["rule"])
-            out += [_row(f"{r['rule'].name} · {m}", s) for m, s in _by_market(r["used"]).items()]
+    for r in variants(sel):
+        out += [_row(f"{r['rule'].name} · {m}", s) for m, s in _by_market(r["used"]).items()]
     if hold:
         out += ["", "ช่วงตรวจ กฎที่เลือก (รวมไม้ที่ยังไม่ปิด)", "", *HEAD]
         out += [_row(m, s) for m, s in _by_market(hold["trades"]["rule"]).items()]
@@ -518,8 +619,9 @@ def build_report(meta: dict, sel: dict, hold: dict | None) -> str:
 
 
 CSV_FIELDS = ["period", "role", "rule", "used_in_stats", "symbol", "market", "signal_date", "entry_date", "exit_date",
-              "buy_price", "stop_price", "sell_price", "stop_pct", "net_pct", "r_multiple", "days_held", "exit_reason",
-              "partial_3r", "stopped_first_day", "still_open"]
+              "buy_price", "stop_price", "sell_price", "stop_pct", "gross_pct", "net_pct", "r_multiple", "days_held", "exit_reason",
+              "partial_3r", "stopped_first_day",
+              "still_open", "signal_close_below_ema9"]
 
 
 def csv_rows(meta: dict, sel: dict, hold: dict | None):
@@ -527,13 +629,9 @@ def csv_rows(meta: dict, sel: dict, hold: dict | None):
         d = meta["cal"]
         return [period, role, rule.name, int(used), t["symbol"], t["market"], d[t["signal_d"]], d[t["entry_d"]],
                 d[t["exit_d"]], round(t["buy"], 4), round(t["stop"], 4), round(t["sell"], 4), round(t["stop_pct"], 3),
-                round(t["net"], 4), round(t["r"], 4), t["days"], t["reason"], int(t["partial"]),
-                int(t["first_day_stop"]), int(t["open"])]
-    seen = set()
-    for r in sel["stage1"] + [q for st in sel["stage2"] for q in st["rows"]]:
-        if r["rule"] in seen:
-            continue
-        seen.add(r["rule"])
+                round(t["gross"], 4), round(t["net"], 4), round(t["r"], 4), t["days"], t["reason"], int(t["partial"]),
+                int(t["first_day_stop"]), int(t["open"]), int(t["sig_below_ema9"])]
+    for r in variants(sel):
         for t in r["trades"]:
             yield row("select70", "rule", r["rule"], not t["open"], t)
     if hold:
@@ -571,7 +669,7 @@ def load_panel(history_dir: Path, set_index_file: Path, date_to: str | None = No
     return Panel(set_df, frames, rsr, t2s, RS_WARMUP)
 
 
-def run(panel: Panel, out_dir: Path, cost: float = DEFAULT_COST_PCT, select_only: bool = False, log=print) -> dict:
+def run(panel: Panel, out_dir: Path, cost: float = DEFAULT_COST_PCT, want_open: bool = False, log=print) -> dict:
     split = split_index(panel.start, len(panel.cal))
     meta = {"cal": [d.strftime("%Y-%m-%d") for d in panel.cal], "start": panel.start, "split": split, "cost": cost,
             "n_stocks": len(panel.x), "now": datetime.now(R.BKK).isoformat(timespec="seconds"),
@@ -579,21 +677,22 @@ def run(panel: Panel, out_dir: Path, cost: float = DEFAULT_COST_PCT, select_only
     out_dir.mkdir(parents=True, exist_ok=True)
     sel = select_rule(panel, split, cost, log)
     w, hold = sel["winner"], None
+    status = holdout_status(w, want_open)
     if w:
         lock = {"locked_at": datetime.now(R.BKK).isoformat(timespec="seconds"), "rule": asdict(w["rule"]),
                 "selected_from": [meta["cal"][panel.start], meta["cal"][split - 1]],
-                "check_from": meta["cal"][split], "data_to": meta["cal"][-1], "cost_pct": cost,
+                "check_from": meta["cal"][split], "data_to": meta["cal"][-1], "cost_pct": cost, "holdout_status": status,
                 "selection_stats": {k: v for k, v in w["stats"].items() if k != "pf"}}
         (out_dir / LOCK_FILE).write_text(json.dumps(lock, ensure_ascii=False, indent=2), encoding="utf-8")
         log(f"  🔒 ล็อกกฎ {w['rule'].name}")
-        if not select_only:
+        if status == "open":
             hold = open_holdout(panel, w["rule"], split, cost)
-    (out_dir / REPORT_FILE).write_text(build_report(meta, sel, hold), encoding="utf-8")
+    (out_dir / REPORT_FILE).write_text(build_report(meta, sel, hold, diagnose(panel, sel, split, cost)), encoding="utf-8")
     with open(out_dir / TRADES_FILE, "w", encoding="utf-8-sig", newline="") as fh:
         wr = csv.writer(fh)
         wr.writerow(CSV_FIELDS)
         wr.writerows(csv_rows(meta, sel, hold))
-    return {"meta": meta, "sel": sel, "hold": hold}
+    return {"meta": meta, "sel": sel, "hold": hold, "status": status}
 
 
 def main(argv=None) -> int:
@@ -603,14 +702,20 @@ def main(argv=None) -> int:
     ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
     ap.add_argument("--cost-pct", type=float, default=DEFAULT_COST_PCT, help="ค่าคอมรวมภาษีไปกลับ (%%)")
     ap.add_argument("--to", dest="date_to", default=None, help="วันสุดท้าย YYYY-MM-DD")
-    ap.add_argument("--select-only", action="store_true", help="เลือกกฎอย่างเดียว ไม่เปิดดู 30%% หลัง")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--select-only", action="store_true", help="เลือกกฎอย่างเดียว ไม่เปิดดู 30%% หลัง (ค่าเริ่มต้น)")
+    g.add_argument("--open-holdout", action="store_true",
+                   help="เปิดดู 30%% หลัง · ทำได้เฉพาะเมื่อกฎที่ล็อกมีค่าเฉลี่ยหลังต้นทุนใน 70%% แรกเป็นบวก")
     a = ap.parse_args(argv)
     t0 = time.time()
     print("🔬 [Luk v2] เริ่มทดสอบ...")
     panel = load_panel(a.history_dir, a.set_index or a.history_dir / "SET_INDEX.csv", a.date_to)
-    res = run(panel, a.out_dir, a.cost_pct, a.select_only)
+    res = run(panel, a.out_dir, a.cost_pct, a.open_holdout)
     if res["hold"]:
         print(f"  ผลสรุป: {res['hold']['incl']['verdict']}")
+    else:
+        print("  ไม่ได้เปิดดู 30% หลัง: " + {"no_rule": "ไม่มีแบบที่ถึง 100 ไม้", "not_requested": "ไม่ได้สั่ง --open-holdout",
+              "failed_selection": "ไม่ผ่านตั้งแต่ช่วงเลือกกฎ"}[res["status"]])
     print(f"✅ [Luk v2] {a.out_dir} · {time.time() - t0:.0f}s")
     return 0
 

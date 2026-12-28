@@ -14,6 +14,11 @@ on:
         description: 'วันสุดท้ายของข้อมูล (YYYY-MM-DD) · ว่าง = ล่าสุดใน cache · ใส่เมื่ออยากได้ผลชุดเดิมซ้ำ'
         required: false
         default: ''
+      open_holdout:
+        description: 'เปิดดู 30% หลัง (ครั้งเดียว) · ต้องผ่านช่วงเลือกกฎด้วย ไม่งั้นสคริปต์ไม่เปิดให้'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -74,9 +79,11 @@ jobs:
         env:
           COST_PCT: ${{ github.event.inputs.cost_pct }}
           DATE_TO: ${{ github.event.inputs.date_to }}
+          OPEN_HOLDOUT: ${{ github.event.inputs.open_holdout }}
         run: |
           ARGS=(--out-dir research_out --cost-pct "${COST_PCT:-0.34}")
           if [ -n "$DATE_TO" ]; then ARGS+=(--to "$DATE_TO"); fi
+          if [ "$OPEN_HOLDOUT" = "true" ]; then ARGS+=(--open-holdout); else ARGS+=(--select-only); fi
           python -X utf8 tools/scanner/research_luk_v2.py "${ARGS[@]}"
           cat research_out/luk_v2_report.md >> "$GITHUB_STEP_SUMMARY"
 

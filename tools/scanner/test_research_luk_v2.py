@@ -17,6 +17,7 @@ import scan_rs7 as R  # noqa: E402
 from luk_config import LUK_CONFIG  # noqa: E402
 
 COST = 0.34
+WIN_COST, LOSE_COST = -9.0, 9.0       # บังคับให้กฎในตลาดจำลองกำไร / ขาดทุนแน่ๆ
 
 
 # ─────────────────────────────────────────── tick
@@ -294,10 +295,12 @@ def test_pick_ignores_small_samples():
 
 
 def test_full_run_writes_report(panel, tmp_path):
-    res = V.run(panel, tmp_path, COST, log=lambda *_: None)
-    assert res["sel"]["winner"] and res["hold"]
+    res = V.run(panel, tmp_path, WIN_COST, want_open=True, log=lambda *_: None)
+    assert res["sel"]["winner"] and res["hold"] and res["status"] == "open"
     md = (tmp_path / V.REPORT_FILE).read_text(encoding="utf-8")
     assert md.startswith("# ผลสรุป: ") and "None" not in md and "nan" not in md
+    halves = [c.strip() for ln in md.splitlines() if ln.startswith("| แบบ | 20") for c in ln.split("|")[2:-1]]
+    assert halves == ["2024 ครึ่งแรก", "2024 ครึ่งหลัง", "2025 ครึ่งแรก"][-len(halves):] and halves
     for a in V.ENTRIES:
         for b in V.STOPS:
             assert f"| {a}+{b}" in md
@@ -311,13 +314,85 @@ def test_full_run_writes_report(panel, tmp_path):
 
 
 def test_warning_when_open_trades_flip_verdict(panel, tmp_path):
-    res = V.run(panel, tmp_path, COST, log=lambda *_: None)
+    res = V.run(panel, tmp_path, WIN_COST, want_open=True, log=lambda *_: None)
     h = res["hold"]
     h["incl"]["verdict"], h["excl"]["verdict"] = "ผ่าน", "ไม่ผ่าน"
     assert "⚠️" in "\n".join(V.build_report(res["meta"], res["sel"], h).split("\n")[:4])
 
 
-def test_select_only_does_not_open_holdout(panel, tmp_path, monkeypatch):
+# ─────────────────────────────────────────── ด่านก่อนเปิด 30% หลัง
+def no_open(monkeypatch):
     monkeypatch.setattr(V, "open_holdout", lambda *a: pytest.fail("เปิดดู 30% หลัง"))
-    res = V.run(panel, tmp_path, COST, select_only=True, log=lambda *_: None)
-    assert res["hold"] is None and "check30" not in (tmp_path / V.TRADES_FILE).read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize("avg,want,status", [(-0.01, True, "failed_selection"), (0.0, True, "failed_selection"),
+                                             (-1, False, "failed_selection"), (0.01, False, "not_requested"),
+                                             (0.01, True, "open")])
+def test_holdout_status(avg, want, status):
+    assert V.holdout_status({"stats": {"avg": avg}}, want) == status
+    assert V.holdout_status(None, want) == "no_rule"
+
+
+def test_losing_rule_never_opens_holdout_even_when_requested(panel, tmp_path, monkeypatch):
+    no_open(monkeypatch)
+    res = V.run(panel, tmp_path, LOSE_COST, want_open=True, log=lambda *_: None)
+    assert res["sel"]["winner"]["stats"]["avg"] < 0 and res["hold"] is None
+    md = (tmp_path / V.REPORT_FILE).read_text(encoding="utf-8")
+    assert md.startswith("# ผลสรุป: ไม่ผ่านตั้งแต่ช่วงเลือกกฎ")
+    assert "check30" not in (tmp_path / V.TRADES_FILE).read_text(encoding="utf-8-sig")
+
+
+def test_winning_rule_stays_closed_by_default(panel, tmp_path, monkeypatch):
+    no_open(monkeypatch)
+    res = V.run(panel, tmp_path, WIN_COST, log=lambda *_: None)
+    assert res["sel"]["winner"]["stats"]["avg"] > 0 and res["hold"] is None and res["status"] == "not_requested"
+    assert "check30" not in (tmp_path / V.TRADES_FILE).read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize("args,want", [([], False), (["--select-only"], False), (["--open-holdout"], True)])
+def test_cli_flag(args, want, monkeypatch, tmp_path):
+    got = {}
+    monkeypatch.setattr(V, "load_panel", lambda *a, **k: None)
+    monkeypatch.setattr(V, "run", lambda p, o, c, w: got.update(w=w) or {"hold": None, "status": "not_requested"})
+    assert V.main(["--out-dir", str(tmp_path), *args]) == 0 and got["w"] is want
+
+
+def test_cli_rejects_both_flags():
+    with pytest.raises(SystemExit):
+        V.main(["--select-only", "--open-holdout"])
+
+
+def test_workflow_defaults_to_closed_holdout():
+    y = (_HERE.parents[1] / ".github" / "workflows" / "research-luk-v2.yml").read_text(encoding="utf-8")
+    block = y.split("      open_holdout:")[1].split("\npermissions")[0]
+    assert "type: boolean" in block and "default: false" in block
+    assert 'if [ "$OPEN_HOLDOUT" = "true" ]; then ARGS+=(--open-holdout); else ARGS+=(--select-only); fi' in y
+
+
+# ─────────────────────────────────────────── ตารางวินิจฉัย
+def test_gross_excludes_commission_and_slippage():
+    x = bars([(50, 51, 49.5, 50), (45, 46, 44, 45)])
+    t = trade(x, 0, 50, 48)
+    assert t["gross"] == pytest.approx(-10.0) and t["net"] < t["gross"] - COST
+
+
+def test_price_buckets_and_half_year():
+    got = [V.price_bucket({"fill": p}) for p in (4.99, 5, 9.99, 10, 25, 99.9, 100)]
+    assert got == ["ต่ำกว่า 5", "5-10", "5-10", "10-25", "25-100", "25-100", "100 ขึ้นไป"]
+    meta = {"cal": ["2025-06-30", "2025-07-01"]}
+    assert [V.half_year(meta, {"entry_d": k}) for k in (0, 1)] == ["2025 ครึ่งแรก", "2025 ครึ่งหลัง"]
+
+
+def test_diagnostics_only_use_first_70_and_do_not_change_rule(uni, panel):
+    split = V.split_index(START, N)
+    sel = V.select_rule(panel, split, COST, log=lambda *_: None)
+    before = sel["winner"]["rule"]
+    diag = V.diagnose(panel, sel, split, COST)
+    assert sel["winner"]["rule"] == before and len(diag["control"]) == 9
+    assert all(t["exit_d"] < split and not t["open"] for ts in diag["control"].values() for t in ts)
+    frames, t2s = uni
+    wild = {t: f.copy() for t, f in frames.items()}
+    for f in wild.values():
+        f.iloc[split:, :4] *= 5.0
+    p2 = make_panel(wild, t2s)
+    assert V.diagnose(p2, V.select_rule(p2, split, COST, log=lambda *_: None), split, COST) == diag
