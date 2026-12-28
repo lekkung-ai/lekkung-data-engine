@@ -1,0 +1,89 @@
+name: Research Luk v2 (one-off)
+
+# งานวิจัยกฎ Martin Luk v2 — ผู้ใช้กดเองใน Actions → Run workflow · ผลเป็น artifact อย่างเดียว ไม่ commit ผลไป repo ไหน
+# ราคา: cache ของ daily-scan แบบ restore อย่างเดียว (ไม่ save) · อ่าน sector_map.json จาก stockdesk (อ่านอย่างเดียว)
+# เพื่อรู้ subsector และตัดกองทุน/REIT เหมือน backfill-hits.yml · คนละ concurrency group กับ daily-scan จึงไม่ขวางสแกนรายวัน
+on:
+  workflow_dispatch:
+    inputs:
+      cost_pct:
+        description: 'ค่าคอมรวมภาษีไปกลับ (%)'
+        required: false
+        default: '0.34'
+      date_to:
+        description: 'วันสุดท้ายของข้อมูล (YYYY-MM-DD) · ว่าง = ล่าสุดใน cache · ใส่เมื่ออยากได้ผลชุดเดิมซ้ำ'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: research-luk-v2
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout data_engine repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest
+
+      - name: Unit tests
+        run: python -X utf8 -m pytest -q tools/scanner/test_research_luk_v2.py
+
+      - name: Restore history cache (read-only)
+        id: history
+        uses: actions/cache/restore@v5
+        with:
+          path: data/history
+          key: history-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            history-${{ runner.os }}-
+
+      - name: Stop if no history cache
+        if: steps.history.outputs.cache-matched-key == ''
+        run: |
+          echo "::error::ไม่พบ cache data/history ของ daily-scan — รอให้ daily-scan รันสำเร็จก่อนแล้วกดใหม่"
+          exit 1
+
+      - name: Checkout stockdesk sector_map (read-only)
+        uses: actions/checkout@v6
+        with:
+          repository: lekkung-ai/lekkung-stockdesk
+          token: ${{ secrets.DASHBOARD_PAT }}
+          persist-credentials: false
+          sparse-checkout: |
+            data/scans/sector_map.json
+          sparse-checkout-cone-mode: false
+          path: stockdesk_sector_map_check
+
+      - name: Run research
+        env:
+          COST_PCT: ${{ github.event.inputs.cost_pct }}
+          DATE_TO: ${{ github.event.inputs.date_to }}
+        run: |
+          ARGS=(--out-dir research_out --cost-pct "${COST_PCT:-0.34}")
+          if [ -n "$DATE_TO" ]; then ARGS+=(--to "$DATE_TO"); fi
+          python -X utf8 tools/scanner/research_luk_v2.py "${ARGS[@]}"
+          cat research_out/luk_v2_report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        uses: actions/upload-artifact@v6
+        with:
+          name: luk-v2-report
+          path: research_out/
+          if-no-files-found: error
+          retention-days: 90
