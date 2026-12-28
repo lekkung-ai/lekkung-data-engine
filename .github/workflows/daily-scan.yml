@@ -150,6 +150,30 @@ jobs:
           pip install -r requirements.txt
           playwright install --with-deps chromium
 
+      - name: Install lekkung-core
+        # สูตร RS (tools/core/rs_score.py) มาจาก packages/core ของ repo นี้เอง (ไม่ต้องใช้ tag / เครือข่าย)
+        # --no-deps: ไม่ให้ pip เปลี่ยน pandas/numpy ที่ปักไว้ใน requirements.txt (golden ล็อกเวอร์ชันนี้)
+        # ติดตั้งไม่ได้ → rs_score ใช้สูตรสำรองเดิม (ตัวเลขเท่ากัน) และ health_check H19 FAIL ให้เห็น
+        id: core
+        continue-on-error: true
+        run: |
+          pip install --no-deps ./packages/core
+          python -c "import lekkung_core; print('lekkung_core', lekkung_core.__version__)"
+
+      - name: Record lekkung-core status
+        if: always()
+        env:
+          CORE_OUTCOME: ${{ steps.core.outcome }}
+        run: |
+          python - <<'PYEOF'
+          import json, os, pathlib
+          p = pathlib.Path("data/meta/core_status.json")
+          p.parent.mkdir(parents=True, exist_ok=True)
+          p.write_text(json.dumps({"core_install": os.environ["CORE_OUTCOME"],
+                                   "core_source": "packages/core@" + os.environ["GITHUB_SHA"][:7]}), encoding="utf-8")
+          print(p.read_text(encoding="utf-8"))
+          PYEOF
+
       - name: Cache history data
         uses: actions/cache@v5
         with:

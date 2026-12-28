@@ -46,6 +46,8 @@ SHORT_HISTORY_FILE = RESULTS_DIR / "short_history.json"
 DAILY_FILE = RESULTS_DIR / "daily_prices.csv"
 # สรุปความสดของราคารอบนี้ (2_download_history.py เขียน · scripts/price_freshness_gate.py + health_check H14 อ่าน)
 PRICE_FRESHNESS_FILE = META_DIR / "price_freshness.json"
+# lekkung-core รอบนี้: daily-scan step "Install lekkung-core" เขียน core_install · 3_calculate_rs.py เติม rs_impl · health_check H19 อ่าน
+CORE_STATUS_FILE = META_DIR / "core_status.json"
 RS_FILE = RESULTS_DIR / "rs_ranking.csv"
 SEPA_FILE = RESULTS_DIR / "sepa_result.csv"
 # SEPA 8 ข้อของทุกหุ้นที่คำนวณได้ (รวมตัวไม่ผ่าน) → หน้า /stock/[ticker] · ไม่กระทบ sepa_result.csv
