@@ -10,6 +10,9 @@
   - ใช้เฉพาะแท่งที่ตรงวันทำการของ SET_INDEX.csv (ตัดแถววันหยุดของ Yahoo ก่อนคิด gap / EMA)
 ตัวชี้วัดทั้งหมดจาก tools/core/indicators.py
 
+strategy (หน้าเฝ้าหุ้นตามกลยุทธ์ Martin Luk) = build_strategy() แยกจากสแกนเดิม · เกณฑ์ใน luk_config.LUK_STRATEGY ·
+พังแล้ว strategy = null + warnings ส่วนอื่นออกตามปกติ
+
 รันเป็น step แยกใน daily-scan.yml (continue-on-error) ไม่อยู่ใน run_all.py → ไม่เข้า failed_steps
 ส่วนไหนพัง ส่วนนั้นว่าง + warnings[] · exit 0 เสมอ ยกเว้นเขียนไฟล์ไม่ได้ (exit 1)
 """
@@ -34,13 +37,15 @@ _HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(_HERE.parents[1]), str(_HERE)]
 from config import HISTORY_DIR, RESULTS_DIR, RS_FILE  # noqa: E402
 from tools.core import indicators as ind  # noqa: E402
-from luk_config import LUK_CONFIG  # noqa: E402
+from luk_config import LUK_CONFIG, LUK_STRATEGY  # noqa: E402
 from scan_rs7 import read_set_index, read_stock  # noqa: E402
 from utils import SECTOR_MAP_CANDIDATES, iter_stock_files, load_fund_tickers  # noqa: E402
 from vcp import thai_tick  # noqa: E402
 
 OUT_FILE = RESULTS_DIR / "output" / "luk.json"
 HITS_FILE = RESULTS_DIR / "output" / "luk_hits.json"
+SECTOR_FLOW_FILE = RESULTS_DIR / "output" / "sector_flow.json"   # calculate_sector_flow.py สร้างก่อน step นี้
+MARKET_PREV_OFFSET = 5      # market "strong" เทียบสัดส่วนหุ้นแข็งกับ 5 วันทำการก่อน
 BKK = timezone(timedelta(hours=7))
 LONG_SETUPS = ("LONG_PULLBACK", "EPISODIC_PIVOT")
 WEAK_SETUPS = ("SHORT_WEAK_BOUNCE", "PARABOLIC_SHORT")
@@ -322,6 +327,119 @@ def load_rs_ratings(rs_file: Path) -> dict:
     return {str(t): int(r) for t, r in zip(df["Ticker"], df["RS_Rating"]) if pd.notna(r)}
 
 
+# ─────────────────────────────────────────────────────────── strategy (หน้าเฝ้าหุ้น · ไม่กระทบสแกนเดิม)
+def _bucket(close: float, ema50: float, ema150: float) -> str | None:
+    """ถังของหุ้น: เหนือ EMA50 และ EMA150 = leading · ไม่เหนือทั้งสอง = lagging · นอกนั้น mediocre (เท่ากับเส้น = ไม่เหนือ)"""
+    if not all(math.isfinite(v) for v in (close, ema50, ema150)):
+        return None
+    return ("lagging", "mediocre", "leading")[int(close > ema50) + int(close > ema150)]
+
+
+def _run_drawdown(closes: np.ndarray) -> tuple[float | None, float | None]:
+    """(ยอด ÷ ปิดต่ำสุดก่อนวันยอด, % จากยอดถึงปิดต่ำสุดหลังยอด) · ยอด = ปิดสูงสุด วันล่าสุดถ้าเท่ากัน · ยอดแท่งแรก → run 1"""
+    closes = np.asarray(closes, float)
+    if not len(closes) or not np.isfinite(closes).all() or closes.min() <= 0:
+        return None, None
+    k = len(closes) - 1 - int(np.argmax(closes[::-1]))
+    peak = closes[k]
+    return (float(peak / closes[:k].min()) if k else 1.0), float((closes[k:].min() / peak - 1) * 100)
+
+
+def _is_trap(run: float | None, drawdown: float | None, scfg: dict = LUK_STRATEGY) -> bool | None:
+    if run is None or drawdown is None:
+        return None
+    return run >= scfg["trap_run"] and drawdown <= -scfg["trap_drawdown_pct"]
+
+
+def strategy_market(flow: list[dict], scfg: dict = LUK_STRATEGY) -> str:
+    """เทียบด้วยสัดส่วน leading/counted ที่ยังไม่ปัด (ไม่ใช่จำนวนตัว และไม่ใช่ leading_pct ที่ปัดแล้ว)"""
+    now = next((f for f in flow if f["offset"] == 0), None)
+    prev = next((f for f in flow if f["offset"] == MARKET_PREV_OFFSET), None)
+    if not now or now["counted"] < scfg["market_min_counted"]:
+        return "unknown"
+    if now["leading"] < now["lagging"]:
+        return "weak"
+    if (prev and prev["counted"] and now["leading"] * 100 >= scfg["strong_min_leading_pct"] * now["counted"]
+            and now["leading"] * prev["counted"] >= prev["leading"] * now["counted"]):
+        return "strong"
+    return "mixed"
+
+
+def load_group_excess(path: Path, as_of: str | None) -> dict:
+    """{subsector: excess_1m} จาก sector_flow.json · ไม่มีไฟล์ / อ่านไม่ได้ / as_of ไม่ตรง → {} (หุ้นได้ null)"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if d.get("as_of") != as_of:
+            return {}
+        return {r["subsector"]: r.get("excess_1m") for r in d.get("subsectors", []) if r.get("subsector")}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return {}
+
+
+def _strategy_stock(t: str, x: dict, i: int, e150: np.ndarray, info: dict, rs: dict, excess: dict,
+                    scfg: dict = LUK_STRATEGY) -> dict:
+    """1 แถวของ strategy.stocks — คิดจากค่าเต็มแล้วค่อยปัดตอนเขียน · ไม่มีข้อมูล = null"""
+    c, adr, sub = x["c"][i], x["adr"][i], info.get("subsector") or None
+    e9, e21, e50 = x["e9"][i], x["e21"][i], x["e50"][i]
+    enough = i + 1 >= scfg["ema_long"]
+    run, dd = _run_drawdown(x["c"][max(0, i + 1 - scfg["trap_win"]):i + 1]) if enough else (None, None)
+    ok = adr > 0 and c > 0
+    lo = max(0, i + 1 - scfg["chart_bars"])
+    return {
+        "symbol": t, "sector": info.get("sector") or None, "subsector": sub, "rs_rating": rs.get(t),
+        "bucket": _bucket(c, e50, e150[i]) if enough else None,
+        "bars": i + 1, "close": _r(c, 3), "low": _r(x["l"][i], 3), "adr_pct": _r(adr), "perf_1m": _r(x["p1"][i], 1),
+        "ema9": _r(e9, 4), "ema21": _r(e21, 4), "ema50": _r(e50, 4), "ema150": _r(e150[i], 4) if enough else None,
+        "squeeze_adr": _r((max(e9, e21, e50) - min(e9, e21, e50)) / c * 100 / adr, 4) if ok else None,
+        "ext_adr": _r((c / e21 - 1) * 100 / adr, 4) if ok else None,
+        "run": _r(run), "drawdown_pct": _r(dd), "trap": _is_trap(run, dd, scfg),
+        "group_excess_1m": _r(excess.get(sub)) if sub else None,
+        "chart": [{"date": _d(x["d"][k]), "open": _r(x["o"][k], 3), "high": _r(x["h"][k], 3), "low": _r(x["l"][k], 3),
+                   "close": _r(x["c"][k], 3), "ema9": _r(x["e9"][k], 4), "ema21": _r(x["e21"][k], 4),
+                   "ema50": _r(x["e50"][k], 4)} for k in range(lo, i + 1)],
+    }
+
+
+def build_strategy(arrays: dict, rs: dict, t2s: dict, cal: pd.DatetimeIndex, as_of, warnings: list,
+                   sector_flow_file: Path = SECTOR_FLOW_FILE, cfg: dict = LUK_CONFIG,
+                   scfg: dict = LUK_STRATEGY) -> dict:
+    """หุ้นทุกตัวที่ผ่าน passes_filters วันนี้ (= funnel.adr ไม่ตัด Top N) + ถังของหุ้นชุดเดียวกันนี้ย้อนตามปฏิทิน SET (cal)"""
+    excess = load_group_excess(sector_flow_file, _d(as_of))
+    days = cal[cal <= as_of]
+    points = [(off, days[-1 - off]) for off in scfg["flow_offsets"] if off < len(days)]
+    counts = {off: {"leading": 0, "mediocre": 0, "lagging": 0} for off, _ in points}
+    stocks, skipped = [], []
+    for t, (x, i) in arrays.items():
+        try:
+            if not passes_filters(x, i, cfg)["adr"]:
+                continue
+            e150 = ind.ema(pd.Series(x["c"]), scfg["ema_long"]).to_numpy()
+            row = _strategy_stock(t, x, i, e150, t2s.get(t) or {}, rs, excess, scfg)
+            past = []
+            for off, day in points:
+                k = int(x["d"].searchsorted(day))            # แท่งของวันนั้นเอง ไม่ใช่นับแท่งย้อน
+                if k <= i and x["d"][k] == day and k + 1 >= scfg["ema_long"]:
+                    past.append((off, _bucket(x["c"][k], x["e50"][k], e150[k])))
+        except Exception as e:  # noqa: BLE001
+            skipped.append(f"{t}:{type(e).__name__}")
+            continue
+        stocks.append(row)
+        for off, b in past:
+            if b:
+                counts[off][b] += 1
+    if skipped:
+        warnings.append(f"strategy: ข้าม {len(skipped)} ตัวที่คำนวณไม่ได้: {', '.join(skipped[:10])}")
+    flow = []
+    for off, day in points:
+        n = sum(counts[off].values())
+        flow.append({"offset": off, "date": _d(day), "counted": n, **counts[off],
+                     "leading_pct": _r(counts[off]["leading"] / n * 100, 1) if n else None})
+    stocks.sort(key=lambda r: (-(r["rs_rating"] or 0), r["symbol"]))
+    return {"version": 1, "as_of": _d(as_of), "config": scfg, "market": strategy_market(flow, scfg),
+            "flow": flow, "stocks": stocks}
+
+
 # ─────────────────────────────────────────────────────────── build
 def evaluate_day(arrays: dict, rs: dict, set_close: pd.Series, t2s: dict, cfg: dict = LUK_CONFIG,
                  errors: list | None = None, warnings: list | None = None) -> dict:
@@ -386,13 +504,14 @@ def evaluate_day(arrays: dict, rs: dict, set_close: pd.Series, t2s: dict, cfg: d
             "theme_alerts": theme_alerts(cands, cfg)}
 
 
-def build(history_dir: Path, set_index_file: Path, rs_file: Path, cfg: dict = LUK_CONFIG, log=print) -> dict:
+def build(history_dir: Path, set_index_file: Path, rs_file: Path, cfg: dict = LUK_CONFIG, log=print,
+          sector_flow_file: Path = SECTOR_FLOW_FILE) -> dict:
     t0 = time.time()
     warnings: list[str] = []
     now = datetime.now(BKK).isoformat(timespec="seconds")
     out = {"generated_at": now, "as_of": None, "config": cfg, "regime": {}, "funnel": {}, "counts": {},
            "leaders": [], "candidates": [], "weak": [], "theme_alerts": [], "warnings": warnings,
-           "reminder": REMINDER}
+           "reminder": REMINDER, "strategy": None}
     try:
         set_df = read_set_index(set_index_file)
     except Exception as e:  # noqa: BLE001
@@ -450,8 +569,14 @@ def build(history_dir: Path, set_index_file: Path, rs_file: Path, cfg: dict = LU
     reg, funnel, leaders = day["regime"], day["funnel"], day["leaders"]
     if errors:
         warnings.append(f"คำนวณไม่ได้ {len(errors)} รายการ: {', '.join(errors[:10])}")
+    try:
+        strategy = build_strategy(arrays, rs, t2s, cal, as_of, warnings, sector_flow_file, cfg)
+        json.dumps(strategy, allow_nan=False, default=_json_default)     # NaN/inf หลุดมา → null ทั้งก้อน ไม่ให้ write_json พัง
+        out["strategy"] = strategy
+    except Exception as e:  # noqa: BLE001
+        warnings.append(f"strategy คำนวณไม่ได้ ({type(e).__name__}: {e})")
     log(f"  Luk: as_of {out['as_of']} · regime {reg.get('mode')} · funnel {funnel} · leaders {len(leaders)} · "
-        f"counts {out['counts']} · {time.time() - t0:.0f}s")
+        f"counts {out['counts']} · strategy {(out['strategy'] or {}).get('market')} · {time.time() - t0:.0f}s")
     return out
 
 
@@ -488,14 +613,17 @@ def main(argv=None) -> int:
     ap.add_argument("--rs-file", type=Path, default=RS_FILE)
     ap.add_argument("--out", type=Path, default=OUT_FILE)
     ap.add_argument("--hits-out", type=Path, default=HITS_FILE)
+    ap.add_argument("--sector-flow", type=Path, default=SECTOR_FLOW_FILE)
     a = ap.parse_args(argv)
     print("📈 [Luk] กำลังสแกน Martin Luk (SET)...")
     try:
-        out = build(a.history_dir, a.set_index or a.history_dir / "SET_INDEX.csv", a.rs_file)
+        out = build(a.history_dir, a.set_index or a.history_dir / "SET_INDEX.csv", a.rs_file,
+                    sector_flow_file=a.sector_flow)
     except Exception as e:  # noqa: BLE001
         out = {"generated_at": datetime.now(BKK).isoformat(timespec="seconds"), "as_of": None, "config": LUK_CONFIG,
                "regime": {}, "funnel": {}, "counts": {}, "leaders": [], "candidates": [], "weak": [],
-               "theme_alerts": [], "warnings": [f"scan_luk ล้ม: {type(e).__name__}: {e}"], "reminder": REMINDER}
+               "theme_alerts": [], "warnings": [f"scan_luk ล้ม: {type(e).__name__}: {e}"], "reminder": REMINDER,
+               "strategy": None}
     for w in out["warnings"]:
         print(f"  ⚠️ {w}")
     try:
