@@ -45,3 +45,26 @@ LUK_CONFIG = {
     # ── คำเตือนธีม
     "theme_min_count": 3,         # ฝั่ง long วันเดียวกัน subsector เดียวกัน ≥ 3 ตัว
 }
+
+# เกณฑ์ของหน้าเฝ้าหุ้นตามกลยุทธ์ Martin Luk (luk.json["strategy"]) — แยกจาก LUK_CONFIG ที่ Report Card ใช้
+# scan_luk.build_strategy เขียนทั้ง dict ลง strategy.config · หน้าเว็บอ่านเกณฑ์จากไฟล์ ไม่พิมพ์ซ้ำ
+LUK_STRATEGY = {
+    "ema_long": 150,              # Luk
+    "risk_pct": 0.3,              # Luk · คงที่ ไม่ลดตามช่วงตลาด
+    "max_position_pct": 25,       # Luk
+    "max_stop_adr": 0.5,          # Luk
+    "min_stop_ticks": 3,          # ปรับกับหุ้นไทย
+    "squeeze_max_adr": 1.0,       # ตั้งเอง ยังไม่ทดสอบ
+    "extended_max_adr": 1.0,      # ตั้งเอง ยังไม่ทดสอบ
+    "trap_run": 2.0,              # ตั้งเอง ยังไม่ทดสอบ
+    "trap_drawdown_pct": 25,      # ตั้งเอง ยังไม่ทดสอบ
+    "trap_win": 240,              # ตั้งเอง ยังไม่ทดสอบ
+    "market_min_counted": 5,      # ตั้งเอง ยังไม่ทดสอบ
+    "strong_min_leading_pct": 50, # ตั้งเอง ยังไม่ทดสอบ
+    "flow_offsets": [20, 5, 0],   # วันทำการ (ปฏิทิน SET) ย้อนจากวันล่าสุด
+    "chart_bars": 30,             # แสดงผล
+    "cluster_min": 3,             # เตือนหุ้นถังแข็งกระจุกกลุ่มเดียว
+    # [ราคาต่ำกว่า, ขนาดช่อง] · SET ใช้ตั้งแต่ 16 พ.ย. 2026 (ข่าว SET 84/2569)
+    # vcp.thai_tick ยังเป็นตารางเดิม (SEPA/VCP, setup ของ Luk และ Report Card ใช้อยู่) — แยกเป็นอีกงาน
+    "tick_table": [[2, 0.01], [10, 0.02], [25, 0.05], [50, 0.10], [100, 0.25], [200, 0.50], [400, 1], [None, 2]],
+}
